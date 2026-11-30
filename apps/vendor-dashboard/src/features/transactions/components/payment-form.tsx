@@ -47,7 +47,7 @@ export function PaymentForm({ open, onOpenChange, customerId }: PaymentFormProps
   // and drop it to ₨0 once this month's payments have covered it. Mirrors the
   // daily-sheet delivery form's "Prev Month Outstanding" figure, anchored to
   // today instead of a sheet date.
-  const { data: finSummary } = useCustomerPrevMonthOutstanding(customerId, open && isMonthly);
+  const { data: finSummary } = useCustomerPrevMonthOutstanding(customerId, open);
   const prevMonthRemaining = finSummary
     ? Math.max(finSummary.prevMonthOutstanding - finSummary.currentMonthPaid, 0)
     : 0;
@@ -109,7 +109,7 @@ export function PaymentForm({ open, onOpenChange, customerId }: PaymentFormProps
               )}
             </div>
           )}
-          {(balance > 0 || (isMonthly && finSummary)) && (
+          {customerId && (
             <div className="rounded-xl bg-primary/5 border border-primary/10 divide-y divide-primary/10">
               {isMonthly && finSummary && (
                 <div className="p-3 flex justify-between items-center">
@@ -128,6 +128,12 @@ export function PaymentForm({ open, onOpenChange, customerId }: PaymentFormProps
                   <span className="text-lg font-black font-mono text-primary">₨{balance.toLocaleString()}</span>
                 </div>
               )}
+              <div className="p-3 flex justify-between items-center">
+                <span className="text-sm text-muted-foreground">Received This Month</span>
+                <span className="text-lg font-black font-mono text-emerald-500">
+                  {finSummary ? `₨${finSummary.currentMonthPaid.toLocaleString('en-PK', { maximumFractionDigits: 2 })}` : '—'}
+                </span>
+              </div>
             </div>
           )}
           <div className="space-y-2">

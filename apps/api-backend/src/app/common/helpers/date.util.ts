@@ -50,6 +50,14 @@ export function vendorDayStart(input: string | Date): Date {
   return new Date(Date.UTC(y, m - 1, d) - VENDOR_TZ_OFFSET_MS);
 }
 
+export function vendorMonthRange(date: Date): { gte: Date; lt: Date } {
+  const [year, month] = vendorDateString(date).split('-').map(Number);
+  return {
+    gte: new Date(Date.UTC(year, month - 1, 1) - VENDOR_TZ_OFFSET_MS),
+    lt: new Date(Date.UTC(year, month, 1) - VENDOR_TZ_OFFSET_MS),
+  };
+}
+
 /** The last millisecond of the given vendor (PKT) calendar day — inclusive upper bound of a `to` filter. */
 export function vendorDayEnd(input: string | Date): Date {
   return new Date(vendorDayStart(input).getTime() + DAY_MS - 1);

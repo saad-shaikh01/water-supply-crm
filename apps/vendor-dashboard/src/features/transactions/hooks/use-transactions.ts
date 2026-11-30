@@ -25,6 +25,7 @@ const invalidatePaymentMutationDependencies = (
   queryClient.invalidateQueries({ queryKey: ['transactions'] });
   queryClient.invalidateQueries({ queryKey: ['customers'] });
   queryClient.invalidateQueries({ queryKey: ['customer'] });
+  queryClient.invalidateQueries({ queryKey: ['customer-prev-month-outstanding'] });
   queryClient.invalidateQueries({ queryKey: ['analytics'] });
   queryClient.invalidateQueries({ queryKey: ['dashboard'] });
 };
@@ -94,7 +95,6 @@ export const useCustomerPrevMonthOutstanding = (customerId: string, enabled: boo
     queryKey: ['customer-prev-month-outstanding', customerId],
     queryFn: () => transactionsApi.getPrevMonthOutstanding(customerId).then((r) => r.data),
     enabled: enabled && !!customerId,
-    staleTime: 1000 * 60 * 2,
   });
 
 export const useAddPayment = () => {

@@ -23,7 +23,7 @@ import { RecordAdjustmentDto } from './dto/record-adjustment.dto';
 import { TransactionQueryDto } from './dto/transaction-query.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { paginate } from '../../common/helpers/paginate';
-import { vendorDateString } from '../../common/helpers/date.util';
+import { vendorDateString, vendorMonthRange } from '../../common/helpers/date.util';
 import { NotificationService } from '../notifications/notification.service';
 import { AuditService } from '../audit/audit.service';
 import { MessageTemplates } from '../whatsapp/templates/message.templates';
@@ -929,9 +929,7 @@ export class LedgerService {
     });
     if (!customer) throw new NotFoundException('Customer not found');
 
-    const now = new Date();
-    const curMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    const nextMonthStart = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const monthRange = vendorMonthRange(new Date());
 
     const [curPayments, fromCurrentMonth] = await Promise.all([
       this.prisma.transaction.aggregate({
@@ -939,12 +937,12 @@ export class LedgerService {
           customerId,
           vendorId,
           type: TransactionType.PAYMENT,
-          createdAt: { gte: curMonthStart, lt: nextMonthStart },
+          createdAt: monthRange,
         },
         _sum: { amount: true },
       }),
       this.prisma.transaction.aggregate({
-        where: { customerId, vendorId, createdAt: { gte: curMonthStart } },
+        where: { customerId, vendorId, createdAt: { gte: monthRange.gte } },
         _sum: { amount: true },
       }),
     ]);

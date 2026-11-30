@@ -316,6 +316,7 @@ export function CustomerList({ onAdd: _ }: CustomerListProps) {
     wallets?: Array<{ balance?: number; product?: { name?: string } }>;
     lastDeliveryAt?: string | null;
     lastPaymentAt?: string | null;
+    receivedThisMonth?: number;
     previousMonthOutstanding?: number | null;
     soldThisMonth?: number;
     soldPrevMonth?: number;
@@ -876,6 +877,31 @@ export function CustomerList({ onAdd: _ }: CustomerListProps) {
               ]
             : []),
           {
+            key: 'van',
+            header: 'Van',
+            cell: (r) => {
+              const plates = new Set(
+                (r.deliverySchedules ?? []).flatMap(({ van }) =>
+                  van?.plateNumber ? [van.plateNumber] : [],
+                ),
+              );
+
+              if (plates.size === 0) {
+                return <span className="text-xs text-muted-foreground/40">—</span>;
+              }
+
+              return (
+                <div className="flex flex-wrap items-center gap-1">
+                  {Array.from(plates, (plate) => (
+                    <Badge key={plate} variant="secondary" className="whitespace-nowrap">
+                      {plate}
+                    </Badge>
+                  ))}
+                </div>
+              );
+            },
+          },
+          {
             key: 'payment',
             header: 'Payment',
             sortable: true,
@@ -986,6 +1012,15 @@ export function CustomerList({ onAdd: _ }: CustomerListProps) {
                 </div>
               );
             }
+          },
+          {
+            key: 'receivedThisMonth',
+            header: 'Received This Month',
+            cell: (r) => (
+              <span className="font-mono font-bold text-xs whitespace-nowrap">
+                ₨ {(r.receivedThisMonth ?? 0).toLocaleString('en-PK', { maximumFractionDigits: 2 })}
+              </span>
+            ),
           },
           {
             key: 'pendingAmount',

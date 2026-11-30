@@ -31,6 +31,7 @@ import { BulkAssignGroupDto } from './dto/bulk-assign-group.dto';
 import { AdjustBottleWalletDto, BottleWalletAdjustmentMode } from './dto/adjust-bottle-wallet.dto';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { paginate } from '../../common/helpers/paginate';
+import { vendorMonthRange } from '../../common/helpers/date.util';
 import { resolveCustomerGrouping } from '../customer-group/customer-group.helper';
 import { CustomerStatementPdfService } from './pdf/customer-statement-pdf.service';
 import { AuditService } from '../audit/audit.service';
@@ -524,7 +525,7 @@ export class CustomerService {
       createdAt: lt ? { gte, lt } : { gte },
     });
 
-    const [lastDeliveries, lastPayments, prevOutstandingMap, soldThisMonth, soldPrevMonth] = await Promise.all([
+    const [lastDeliveries, lastPayments, prevOutstandingMap, soldThisMonth, soldPrevMonth, receivedThisMonth] = await Promise.all([
       this.prisma.dailySheetItem.groupBy({
         by: ['customerId'],
         where: {
@@ -553,10 +554,21 @@ export class CustomerService {
         where: soldWhere(prevMonthStart, thisMonthStart),
         _sum: { filledDropped: true },
       }),
+      this.prisma.transaction.groupBy({
+        by: ['customerId'],
+        where: {
+          customerId: { in: customerIds },
+          vendorId,
+          type: TransactionType.PAYMENT,
+          createdAt: vendorMonthRange(nowForSold),
+        },
+        _sum: { amount: true },
+      }),
     ]);
 
     const soldThisMonthMap = new Map(soldThisMonth.map((g) => [g.customerId, g._sum.filledDropped ?? 0]));
     const soldPrevMonthMap = new Map(soldPrevMonth.map((g) => [g.customerId, g._sum.filledDropped ?? 0]));
+    const receivedThisMonthMap = new Map(receivedThisMonth.map((g) => [g.customerId, Math.abs(g._sum.amount ?? 0)]));
 
     const lastDeliveryMap = new Map(
       lastDeliveries.map((g) => [g.customerId, g._max.deliveredAt]),
@@ -594,6 +606,7 @@ export class CustomerService {
         bottleRate: bottleRateMap?.get(c.id) ?? null,
         lastDeliveryAt: lastDeliveryMap.get(c.id) ?? null,
         lastPaymentAt: lastPaymentMap.get(c.id) ?? null,
+        receivedThisMonth: receivedThisMonthMap.get(c.id) ?? 0,
         previousMonthOutstanding,
         soldThisMonth: soldThisMonthMap.get(c.id) ?? 0,
         soldPrevMonth: soldPrevMonthMap.get(c.id) ?? 0,
