@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Card, CardContent, Button, Badge } from '@water-supply-crm/ui';
-import { AlertCircle, ChevronUp, Clock, Eye, Loader2, Lock, Plus, Send, Truck, Unlock } from 'lucide-react';
+import { AlertCircle, ChevronUp, Clock, Eye, Loader2, Lock, Plus, RotateCcw, Send, Trash2, Truck, Unlock } from 'lucide-react';
 import { cn } from '@water-supply-crm/ui';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { DeliveryItem, LoadTrip } from '@water-supply-crm/types';
@@ -52,6 +52,12 @@ interface LoadTripsSectionProps {
   requestingTripId: string | null;
   onUnlockEditTrip: (loadId: string) => void;
   unlockingTripId: string | null;
+  /** daily_sheets:reopen_trip — undo the latest trip's check-in (open sheets only). */
+  canReopenTrip?: boolean;
+  /** daily_sheets:delete_trip — remove a trip (open sheets only). */
+  canDeleteTrip?: boolean;
+  onReopenTrip?: (trip: LoadTrip) => void;
+  onDeleteTrip?: (trip: LoadTrip) => void;
 }
 
 export function LoadTripsSection({
@@ -75,6 +81,10 @@ export function LoadTripsSection({
   requestingTripId,
   onUnlockEditTrip,
   unlockingTripId,
+  canReopenTrip = false,
+  canDeleteTrip = false,
+  onReopenTrip,
+  onDeleteTrip,
 }: LoadTripsSectionProps) {
   const [now, setNow] = useState(() => new Date());
   // "View Deliveries" toggle per trip card — independent per trip, so a staff
@@ -119,6 +129,7 @@ export function LoadTripsSection({
     { loaded: 0, sold: 0, returned: 0, empties: 0, deliveryCount: 0, deliveriesCash: 0, expensesTotal: 0 },
   );
   const totalExpectedCash = tripTotals.deliveriesCash - tripTotals.expensesTotal;
+  const latestTripNumber = Math.max(0, ...loads.map((l) => l.tripNumber));
 
   return (
     <div className="space-y-4">
@@ -398,6 +409,35 @@ export function LoadTripsSection({
                                   )}
                                 </>
                               )}
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Undo actions on an OPEN sheet: reopen the latest checked-in
+                          trip, or delete any trip. The API enforces the same rules. */}
+                      {!isClosed && (canReopenTrip || canDeleteTrip) && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          {canReopenTrip && !isActive && !activeTrip && trip.tripNumber === latestTripNumber && (
+                            <button
+                              type="button"
+                              className="h-8 w-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-amber-600 hover:bg-amber-500/10 transition-colors"
+                              title="Reopen trip (undo check-in)"
+                              aria-label={`Reopen trip ${trip.tripNumber}`}
+                              onClick={() => onReopenTrip?.(trip)}
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {canDeleteTrip && (
+                            <button
+                              type="button"
+                              className="h-8 w-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+                              title="Delete trip"
+                              aria-label={`Delete trip ${trip.tripNumber}`}
+                              onClick={() => onDeleteTrip?.(trip)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           )}
                         </div>

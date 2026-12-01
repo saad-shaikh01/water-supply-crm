@@ -28,7 +28,7 @@ const MATRIX: Record<RoleKey, Row> = {
     deny: [],
   },
   vendor_admin: {
-    allow: ['users:delete', 'roles:update', 'payments:approve', 'daily_sheets:correct', 'daily_sheets:reprice', 'settings:update', 'whatsapp:manage', 'company_profile:page', 'company_profile:view', 'company_profile:update', 'whatsapp:page', 'inventory:write_off', 'payroll:period_lock', 'payroll:view_all', 'payroll:attendance_view', 'payroll:attendance_mark', 'payroll:config_manage', 'payroll:slip_send', 'balance_reminders:download_statements', 'crew_cash:approve', 'crew_cash:view_all', 'customers:deactivate', 'customers:force_deactivate', 'customers:force_deactivate_bottles', 'customers:bottle_wallet_adjust', 'customer_financial_adjustments:create_restricted', 'customer_financial_adjustments:transfer', 'customer_financial_adjustments:void', 'customer_deposits:refund', 'customer_deposits:write_off', 'customer_deposits:void', 'customer_deposits:manage_config', 'data_imports:view', 'data_imports:upload', 'data_imports:execute', 'data_imports:revert'],
+    allow: ['daily_sheets:delete', 'daily_sheets:reset_sheet', 'daily_sheets:reopen_trip', 'daily_sheets:delete_trip', 'users:delete', 'roles:update', 'payments:approve', 'daily_sheets:correct', 'daily_sheets:reprice', 'settings:update', 'whatsapp:manage', 'company_profile:page', 'company_profile:view', 'company_profile:update', 'whatsapp:page', 'inventory:write_off', 'payroll:period_lock', 'payroll:view_all', 'payroll:attendance_view', 'payroll:attendance_mark', 'payroll:config_manage', 'payroll:slip_send', 'balance_reminders:download_statements', 'crew_cash:approve', 'crew_cash:view_all', 'customers:deactivate', 'customers:force_deactivate', 'customers:force_deactivate_bottles', 'customers:bottle_wallet_adjust', 'customer_financial_adjustments:create_restricted', 'customer_financial_adjustments:transfer', 'customer_financial_adjustments:void', 'customer_deposits:refund', 'customer_deposits:write_off', 'customer_deposits:void', 'customer_deposits:manage_config', 'data_imports:view', 'data_imports:upload', 'data_imports:execute', 'data_imports:revert'],
     deny: [],
   },
   manager: {
@@ -86,6 +86,8 @@ const MATRIX: Record<RoleKey, Row> = {
       // by default, same as daily_sheets:correct above — Manager can be granted
       // it explicitly but does not hold it.
       'daily_sheets:reprice',
+      // Cancel & redo an open sheet — destructive, ADMIN-only by default.
+      'daily_sheets:delete', 'daily_sheets:reset_sheet', 'daily_sheets:reopen_trip', 'daily_sheets:delete_trip',
       // Customer Financial Adjustments (Amendment R19): Manager holds NONE of the six —
       // it does not hold `transactions:adjust` either (denied above), so this keeps
       // parity. Reducing what a customer owes is Vendor Admin + Accountant only.

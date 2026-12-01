@@ -16,6 +16,9 @@ import { RejectCloseDialog } from './dialogs/reject-close-dialog';
 import { AdhocDeliveryDialog } from './dialogs/adhoc-delivery-dialog';
 import { CorrectionEntryDialog } from './dialogs/correction-entry-dialog';
 import { VoidDeliveryDialog } from './dialogs/void-delivery-dialog';
+import { ResetSheetDialog } from './dialogs/reset-sheet-dialog';
+import { DeleteSheetDialog } from './dialogs/delete-sheet-dialog';
+import { TripActionDialog, type TripAction } from './dialogs/trip-action-dialog';
 import { EditClosedDeliveryDialog } from './dialogs/edit-closed-delivery-dialog';
 import { BulkImportDialog } from './dialogs/bulk-import-dialog';
 import { ReportDamageDialog } from './dialogs/report-damage-dialog';
@@ -30,7 +33,7 @@ import { toast } from 'sonner';
 import {
   CheckCircle2, ChevronDown, ChevronUp, ClipboardList, DollarSign, Gauge, ShieldAlert,
   Droplets, Loader2, Package, Pencil, Receipt, Route, RotateCcw, Search, Truck, Upload, User, X,
-  AlertOctagon, ArrowRightLeft, XCircle, History,
+  AlertOctagon, ArrowRightLeft, XCircle, History, Trash2,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { VehicleCheckType } from '@water-supply-crm/types';
@@ -271,6 +274,14 @@ export function SheetDetail({ sheetId }: SheetDetailProps) {
   // per role so Move can be restricted without also restricting delivery updates.
   const canMoveCustomer = can('daily_sheets:move_customer');
   const canVoidDelivery = can('daily_sheets:void_delivery');
+  // Cancel & redo an OPEN sheet — Vendor Admin by default.
+  const canResetSheet = can('daily_sheets:reset_sheet');
+  const canDeleteSheet = can('daily_sheets:delete');
+  const canReopenTrip = can('daily_sheets:reopen_trip');
+  const canDeleteTrip = can('daily_sheets:delete_trip');
+  const [resetSheetOpen, setResetSheetOpen] = useState(false);
+  const [deleteSheetOpen, setDeleteSheetOpen] = useState(false);
+  const [tripAction, setTripAction] = useState<TripAction | null>(null);
   const canEditClosedTrip = can('daily_sheets:edit_closed_trip');
   const canCorrect = can('daily_sheets:correct');
   const canLoadOut = can('daily_sheets:load_out');
@@ -1255,6 +1266,10 @@ export function SheetDetail({ sheetId }: SheetDetailProps) {
             canLoadOut={canLoadOut}
             canClose={canCloseSheet}
             tripStats={tripStats}
+            canReopenTrip={canReopenTrip}
+            canDeleteTrip={canDeleteTrip}
+            onReopenTrip={(trip) => setTripAction({ type: 'reopen', trip })}
+            onDeleteTrip={(trip) => setTripAction({ type: 'delete', trip })}
             canRequestClose={canRequestClose}
             onNewTrip={() => {
               // Backend also enforces this — trips cannot start with an unconfirmed crew
@@ -1471,6 +1486,35 @@ export function SheetDetail({ sheetId }: SheetDetailProps) {
         </>
       )}
 
+      {/* Cancel & redo — a wrongly recorded or wrongly generated OPEN route sheet. */}
+      {!isWalkIn && !isClosed && (canResetSheet || canDeleteSheet) && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <span className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground mr-1">Cancel &amp; redo</span>
+          {canResetSheet && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="rounded-full font-bold border-destructive/50 text-destructive gap-2"
+              onClick={() => setResetSheetOpen(true)}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset Sheet
+            </Button>
+          )}
+          {canDeleteSheet && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="rounded-full font-bold border-destructive/50 text-destructive gap-2"
+              onClick={() => setDeleteSheetOpen(true)}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete Sheet
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* Search + Sort Controls */}
       <div className="space-y-2">
         <div className="relative group max-w-sm">
@@ -1610,6 +1654,17 @@ export function SheetDetail({ sheetId }: SheetDetailProps) {
         mode={data.closureStatus === 'PENDING_APPROVAL' && canApproveClose ? 'approve' : canCloseSheet ? 'direct' : 'request'}
       />
       <ForceCloseDialog open={forceCloseOpen} onClose={() => setForceCloseOpen(false)} sheetId={sheetId} />
+      <ResetSheetDialog open={resetSheetOpen} onClose={() => setResetSheetOpen(false)} sheetId={sheetId} />
+      <DeleteSheetDialog
+        open={deleteSheetOpen}
+        onClose={() => setDeleteSheetOpen(false)}
+        sheetId={sheetId}
+        onDeleted={() => {
+          setDeleteSheetOpen(false);
+          router.replace('/dashboard/daily-sheets');
+        }}
+      />
+      <TripActionDialog action={tripAction} onClose={() => setTripAction(null)} sheetId={sheetId} />
       <RejectCloseDialog
         open={ui.rejectCloseOpen}
         onClose={() => dispatch({ type: 'CLOSE_REJECT_CLOSE' })}
@@ -1619,7 +1674,7 @@ export function SheetDetail({ sheetId }: SheetDetailProps) {
         open={ui.newTripOpen}
         onClose={() => dispatch({ type: 'CLOSE_NEW_TRIP' })}
         sheetId={sheetId}
-        tripNumber={loads.length + 1}
+        tripNumber={Math.max(0, ...loads.map((l: LoadTrip) => l.tripNumber)) + 1}
         defaultFilled={items.reduce((sum: number, item: any) => sum + (item.lastFilledDropped ?? 1), 0)}
       />
       <CheckinDialog

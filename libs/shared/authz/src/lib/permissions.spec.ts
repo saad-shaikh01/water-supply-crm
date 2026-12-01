@@ -162,7 +162,9 @@ import { PAGE_REGISTRY, pagePermissionForPath } from './page-registry';
 // 225 = 224 + whatsapp:page (Settings -> WhatsApp; the existing `whatsapp` resource becomes navigable): +1 page, +1 permission.
 // 226 = 225 + van_cash_ledger:approve_shortfall (release a handover an approver short-approved; owner-requested 2026-10-15; VENDOR_ADMIN-only by default).
 // 227 = 226 + balance_reminders:download_statements (download statement PDFs/ZIP instead of WhatsApp; owner-requested 2026-11-20; VENDOR_ADMIN-only by default).
-const FROZEN_TOTAL = 227;
+// 231 = 227 + daily_sheets:{delete, reset_sheet, reopen_trip, delete_trip} (cancel & redo an
+// open sheet; owner-requested 2026-12-01; VENDOR_ADMIN-only by default). No new resource/page.
+const FROZEN_TOTAL = 231;
 const FROZEN_PAGES = 34;
 const FROZEN_RESOURCES = 39;
 

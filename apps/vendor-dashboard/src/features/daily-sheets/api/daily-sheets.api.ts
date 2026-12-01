@@ -1,5 +1,11 @@
 import { apiClient } from '@water-supply-crm/data-access';
-import type { SheetAuditLogEntry } from '@water-supply-crm/types';
+import type {
+  SheetAuditLogEntry,
+  SheetDeletePreview,
+  SheetDeleteResult,
+  SheetResetPreview,
+  SheetResetSummary,
+} from '@water-supply-crm/types';
 
 export interface PreviewRowResult {
   rowIndex: number;
@@ -287,6 +293,19 @@ export const dailySheetsApi = {
   ) => apiClient.patch(`/daily-sheets/${sheetId}/loads/${loadId}/correct-checkin`, body),
   getLoads: (id: string) =>
     apiClient.get(`/daily-sheets/${id}/loads`),
+  // Cancel & redo an OPEN sheet — every write needs a reason (min 3 chars).
+  getResetPreview: (id: string) =>
+    apiClient.get<SheetResetPreview>(`/daily-sheets/${id}/reset-preview`).then((r) => r.data),
+  resetSheet: (id: string, reason: string) =>
+    apiClient.post<SheetResetSummary>(`/daily-sheets/${id}/reset`, { reason }).then((r) => r.data),
+  getDeletePreview: (id: string) =>
+    apiClient.get<SheetDeletePreview>(`/daily-sheets/${id}/delete-preview`).then((r) => r.data),
+  deleteSheet: (id: string, reason: string) =>
+    apiClient.post<SheetDeleteResult>(`/daily-sheets/${id}/delete`, { reason }).then((r) => r.data),
+  reopenTrip: (id: string, loadId: string, reason: string) =>
+    apiClient.post(`/daily-sheets/${id}/loads/${loadId}/reopen`, { reason }).then((r) => r.data),
+  deleteTrip: (id: string, loadId: string, reason: string) =>
+    apiClient.post(`/daily-sheets/${id}/loads/${loadId}/delete`, { reason }).then((r) => r.data),
   requestTripEdit: (id: string, loadId: string) =>
     apiClient.patch(`/daily-sheets/${id}/loads/${loadId}/request-edit`, {}),
   unlockTripEdit: (id: string, loadId: string, data?: { windowMinutes?: number }) =>

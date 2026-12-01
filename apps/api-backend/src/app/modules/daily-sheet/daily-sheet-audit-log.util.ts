@@ -34,6 +34,11 @@ const AUDIT_LOG: Record<string, AuditActionMeta> = {
   TRIP_EDIT_OVERRIDE: { label: 'Trip check-in edited', category: 'EDIT', entity: 'Trip' },
   TRIP_EDIT_UNLOCK: { label: 'Trip edit unlocked', category: 'OTHER', entity: 'Trip' },
 
+  SHEET_RESET: { label: 'Sheet reset (all stops back to pending)', category: 'CORRECTION', entity: 'Sheet' },
+  SHEET_DELETED: { label: 'Sheet deleted', category: 'DELETE', entity: 'Sheet' },
+  TRIP_REOPENED: { label: 'Trip reopened (check-in undone)', category: 'CORRECTION', entity: 'Trip' },
+  TRIP_DELETED: { label: 'Trip deleted', category: 'DELETE', entity: 'Trip' },
+
   CLOSE: { label: 'Sheet closed', category: 'CLOSE', entity: 'Sheet' },
   REQUEST_CLOSE: { label: 'Close requested', category: 'CLOSE', entity: 'Sheet' },
   APPROVE_CLOSE: { label: 'Close approved', category: 'CLOSE', entity: 'Sheet' },

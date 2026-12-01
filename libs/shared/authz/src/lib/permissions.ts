@@ -177,6 +177,19 @@ export const PERMISSION_CATALOG = {
       // a single driver-mistake fix. Admin-only via the super_admin/vendor_admin
       // wildcard, same as `correct` — not granted to any named preset.
       'reprice',
+      // Cancel & redo a wrongly-recorded OPEN sheet (owner-requested 2026-12-01).
+      // All four are destructive, so none is granted to a named preset —
+      // Vendor Admin holds them via `*` and can grant them per role.
+      //   delete      — hard-delete a sheet that has no recorded work, so the
+      //                 same van + date can be generated again
+      //   reset_sheet — reverse every recorded stop (ledger, wallet, deposits)
+      //                 and return the same sheet's stops to PENDING
+      //   reopen_trip — undo a trip's check-in so it is active again
+      //   delete_trip — remove a trip and return its stock movements
+      'delete',
+      'reset_sheet',
+      'reopen_trip',
+      'delete_trip',
     ],
   },
   vans: {

@@ -60,6 +60,11 @@ export const ACTION_LABELS: Record<string, string> = {
   record_walk_in: 'Record walk-in / self-pickup delivery',
   edit_closed_expense: 'Edit closed-sheet expense',
   reprice: 'Bulk reprice closed deliveries',
+  // Cancel & redo an open sheet. ("reset" is already the roles/users verb
+  // "Reset to preset", so the daily sheet action is reset_sheet.)
+  reset_sheet: 'Reset sheet (all stops back to pending)',
+  reopen_trip: 'Reopen a checked-in trip',
+  delete_trip: 'Delete a trip',
   manage_crew: 'Manage default crew',
   report_location: 'Report location',
   plan: 'Plan',

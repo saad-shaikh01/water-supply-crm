@@ -481,6 +481,7 @@ export class DailySheetService implements OnModuleInit {
         sequence: regularSchedules.length + index + 1,
         productId: item.productId,
         deliveryType: 'SCHEDULED' as const,
+        carriedFromItemId: item.id,
       })),
       ...eligibleOnDemandOrders.map((order, index) => ({
         customerId: order.customerId,

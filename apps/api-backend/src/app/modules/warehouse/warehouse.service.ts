@@ -749,6 +749,8 @@ export class WarehouseService implements OnModuleInit {
     deltas: { filledDelta?: number; emptyDelta?: number; damagedDelta?: number; leakedDelta?: number },
     dailySheetId: string,
     tx: Prisma.TransactionClient,
+    /** Why the counts moved, when it was not a plain check-in edit (e.g. trip reopened / deleted). */
+    notes?: string,
   ) {
     if (!Object.values(deltas).some((d) => d)) return; // nothing changed — skip an empty ledger row
     await this.applyDeltas(
@@ -756,7 +758,7 @@ export class WarehouseService implements OnModuleInit {
       productId,
       deltas,
       WarehouseTransactionType.TRIP_EDIT_CORRECTION,
-      { dailySheetId },
+      { dailySheetId, ...(notes ? { notes } : {}) },
       tx,
     );
   }

@@ -1267,6 +1267,11 @@ model DailySheetItem {
   status        DeliveryStatus @default(PENDING)
   deliveryType  DeliveryType   @default(SCHEDULED)
   sourceOrderId String?
+  // The RESCHEDULED stop (on an earlier sheet) that sheet generation carried
+  // forward into this one and marked CANCELLED. Lets "delete sheet" hand it
+  // back. Plain id (no FK); null for ordinary stops and for sheets generated
+  // before this column existed.
+  carriedFromItemId String?
 
   // Walk-in / Self-Pickup Delivery (docs/features/walk-in-delivery.md) — set
   // only on items recorded through the walk-in flow (customer self-collected or

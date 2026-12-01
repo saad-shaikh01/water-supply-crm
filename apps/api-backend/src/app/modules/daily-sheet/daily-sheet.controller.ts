@@ -21,6 +21,8 @@ import { DailySheetService } from './daily-sheet.service';
 import { DailySheetPdfService } from './pdf/daily-sheet-pdf.service';
 import { BulkImportService } from './bulk-import.service';
 import { DeliveryRepricingService } from './delivery-repricing.service';
+import { SheetResetService } from './sheet-reset.service';
+import { SheetActionReasonDto } from './dto/sheet-action-reason.dto';
 import { StorageService } from '../../common/storage/storage.service';
 import { BulkImportConfirmDto } from './dto/bulk-import-confirm.dto';
 import { GlobalImportConfirmDto } from './dto/global-import-confirm.dto';
@@ -68,6 +70,7 @@ export class DailySheetController {
     private readonly storage: StorageService,
     private readonly deliveryRepricingService: DeliveryRepricingService,
     private readonly branding: VendorBrandingService,
+    private readonly sheetResetService: SheetResetService,
   ) {}
 
   // ── Static routes MUST come before /:id ──────────────────────────────
@@ -738,6 +741,60 @@ export class DailySheetController {
     @Body() dto: UnlockEditDto,
   ) {
     return this.dailySheetService.unlockTripEdit(user, id, loadId, dto);
+  }
+
+  // ── Cancel & redo an OPEN sheet (reset / delete sheet, reopen / delete trip).
+  // Each has its own permission, held only by Vendor Admin unless granted.
+  // POST (not DELETE) for the removals so the mandatory reason travels in a body.
+
+  @Get(':id/reset-preview')
+  @RequirePermissions('daily_sheets:reset_sheet')
+  getResetPreview(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.sheetResetService.getResetPreview(user.vendorId, id);
+  }
+
+  @Post(':id/reset')
+  @RequirePermissions('daily_sheets:reset_sheet')
+  @Throttle({ short: { ttl: 1000, limit: 2 }, medium: { ttl: 60000, limit: 10 } })
+  resetSheet(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: SheetActionReasonDto) {
+    return this.sheetResetService.resetSheet(user, id, dto.reason);
+  }
+
+  @Get(':id/delete-preview')
+  @RequirePermissions('daily_sheets:delete')
+  getDeletePreview(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.sheetResetService.getDeletePreview(user.vendorId, id);
+  }
+
+  @Post(':id/delete')
+  @RequirePermissions('daily_sheets:delete')
+  @Throttle({ short: { ttl: 1000, limit: 2 }, medium: { ttl: 60000, limit: 10 } })
+  deleteSheet(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: SheetActionReasonDto) {
+    return this.sheetResetService.deleteSheet(user, id, dto.reason);
+  }
+
+  @Post(':id/loads/:loadId/reopen')
+  @RequirePermissions('daily_sheets:reopen_trip')
+  @Throttle({ short: { ttl: 1000, limit: 5 }, medium: { ttl: 60000, limit: 20 } })
+  reopenTrip(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Param('loadId') loadId: string,
+    @Body() dto: SheetActionReasonDto,
+  ) {
+    return this.sheetResetService.reopenTrip(user, id, loadId, dto.reason);
+  }
+
+  @Post(':id/loads/:loadId/delete')
+  @RequirePermissions('daily_sheets:delete_trip')
+  @Throttle({ short: { ttl: 1000, limit: 5 }, medium: { ttl: 60000, limit: 20 } })
+  deleteTrip(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Param('loadId') loadId: string,
+    @Body() dto: SheetActionReasonDto,
+  ) {
+    return this.sheetResetService.deleteTrip(user, id, loadId, dto.reason);
   }
 
   @Get(':id/loads')

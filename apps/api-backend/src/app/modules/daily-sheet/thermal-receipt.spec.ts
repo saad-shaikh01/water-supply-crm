@@ -5,6 +5,7 @@ import { unzipSync } from 'fflate';
 import PDFDocument = require('pdfkit');
 import { DailySheetService } from './daily-sheet.service';
 import { DailySheetController } from './daily-sheet.controller';
+import { SheetResetService } from './sheet-reset.service';
 import { DailySheetPdfService } from './pdf/daily-sheet-pdf.service';
 import { BulkImportService } from './bulk-import.service';
 import { DeliveryRepricingService } from './delivery-repricing.service';
@@ -178,7 +179,7 @@ describe('DailySheetController receipt routes', () => {
       resolveForDocs: jest.fn().mockResolvedValue(lorem),
       resolveForPrint: jest.fn().mockResolvedValue({ ok: 'branding' }),
     };
-    const controller = new DailySheetController(service as any, {} as any, {} as any, {} as any, {} as any, branding as any);
+    const controller = new DailySheetController(service as any, {} as any, {} as any, {} as any, {} as any, branding as any, {} as any);
     return { controller, service, branding };
   };
 
@@ -226,6 +227,7 @@ describe('receipt routes over HTTP', () => {
         { provide: BulkImportService, useValue: {} },
         { provide: StorageService, useValue: {} },
         { provide: DeliveryRepricingService, useValue: {} },
+        { provide: SheetResetService, useValue: {} },
         { provide: VendorBrandingService, useValue: { resolveForPrint: async (vendorId: string) => ({ route: 'branding', vendorId }) } },
       ],
     }).compile();
