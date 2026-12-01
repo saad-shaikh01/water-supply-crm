@@ -313,7 +313,8 @@ describe('DailySheetService.createSheetForVan (extracted from processor)', () =>
     // introduced by the refactor, and out of scope to fix here.
     expect(createArgs.data.items.create).toEqual([
       { customerId: 'cust-a', sequence: 2, productId: 'product-1', deliveryType: 'SCHEDULED' },
-      { customerId: 'cust-b', sequence: 2, productId: 'product-2', deliveryType: 'SCHEDULED' },
+      // the link back to the stop it replaces — what lets "delete sheet" restore it
+      { customerId: 'cust-b', sequence: 2, productId: 'product-2', deliveryType: 'SCHEDULED', carriedFromItemId: 'old-item-1' },
     ]);
 
     // old RESCHEDULED row must be cancelled
