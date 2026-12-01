@@ -465,6 +465,25 @@ export class DailySheetController {
 
   // ── List + single ─────────────────────────────────────────────────────
 
+  @Get(':id/receipts')
+  @RequirePermissions('daily_sheets:view')
+  @Throttle({ medium: { ttl: 60000, limit: 10 } })
+  async downloadDeliveryReceipts(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    const { buffer, filename } = await this.dailySheetService.getDeliveryReceiptsZip(
+      user.vendorId,
+      id,
+      await this.branding.resolveForDocs(user.vendorId),
+    );
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', buffer.length);
+    res.end(buffer);
+  }
+
   // Was unprotected (no @Roles) → now gated by daily_sheets:view.
   @Get()
   @RequirePermissions('daily_sheets:view')

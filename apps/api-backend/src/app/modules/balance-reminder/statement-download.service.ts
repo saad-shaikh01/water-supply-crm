@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import Redis from 'ioredis';
-import { zipSync } from 'fflate';
+import { packPdfZip } from '../../common/pdf/pack-pdf-zip';
 import { PrismaService } from '@water-supply-crm/database';
 import { BalanceReminderService } from './balance-reminder.service';
 import { StatementDownloadPreviewDto, StatementDownloadStartDto } from './dto/schedule-reminder.dto';
@@ -221,14 +221,7 @@ export class StatementDownloadService implements OnModuleInit, OnModuleDestroy {
       return { buffer: pdfs[0].buffer, file: { name: pdfs[0].name, contentType: 'application/pdf' as const } };
     }
 
-    const entries: Record<string, Uint8Array> = {};
-    const used = new Set<string>();
-    for (const p of pdfs) {
-      let name = p.name;
-      for (let n = 2; used.has(name); n++) name = p.name.replace(/\.pdf$/i, `_${n}.pdf`);
-      used.add(name);
-      entries[name] = new Uint8Array(p.buffer);
-    }
+    let failureReport: string | undefined;
     if (status.failed.length > 0) {
       const lines = [
         'These customers\' statements could NOT be generated and are not in this ZIP.',
@@ -237,13 +230,11 @@ export class StatementDownloadService implements OnModuleInit, OnModuleDestroy {
         ...status.failed.map((f) => `${f.customerCode}  ${f.name}  -  ${f.reason}`),
         '',
       ];
-      entries['NOT_GENERATED.txt'] = new TextEncoder().encode(lines.join('\r\n'));
+      failureReport = lines.join('\r\n');
     }
 
-    // PDFs are already deflate-compressed internally — level 0 (store) is fast and loses little.
-    const zipped = zipSync(entries, { level: 0 });
     return {
-      buffer: Buffer.from(zipped),
+      buffer: packPdfZip(pdfs, failureReport),
       file: { name: `Statements_${status.month}.zip`, contentType: 'application/zip' as const },
     };
   }

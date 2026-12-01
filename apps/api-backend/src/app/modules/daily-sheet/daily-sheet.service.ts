@@ -63,6 +63,7 @@ import { StorageService } from '../../common/storage/storage.service';
 import { WarehouseService } from '../warehouse/warehouse.service';
 import { DeliveryReceiptPdfService, receiptDeliveryAmount } from '../whatsapp/delivery-receipt-pdf.service';
 import type { DocBranding } from '../../common/pdf/doc-branding';
+import { packPdfZip } from '../../common/pdf/pack-pdf-zip';
 import type { ReceiptPrintData } from '@water-supply-crm/types';
 import { CloudTemplateNames } from '../whatsapp/templates/cloud-template-names';
 import { NotificationSettingsService } from '../notifications/notification-settings.service';
@@ -5923,6 +5924,49 @@ export class DailySheetService implements OnModuleInit {
   async getDeliveryReceiptPdf(vendorId: string, itemId: string, branding: DocBranding): Promise<Buffer> {
     const { receiptData } = await this.buildHistoricalReceiptData(vendorId, itemId);
     return this.deliveryReceiptPdf.generate(receiptData, branding);
+  }
+
+  async getDeliveryReceiptsZip(vendorId: string, sheetId: string, branding: DocBranding) {
+    const sheet = await this.prisma.dailySheet.findFirst({
+      where: { id: sheetId, vendorId },
+      select: {
+        date: true,
+        items: {
+          where: { status: DeliveryStatus.COMPLETED },
+          orderBy: { id: 'asc' },
+          select: { id: true, customer: { select: { customerCode: true } } },
+        },
+      },
+    });
+    if (!sheet) throw new NotFoundException('Daily sheet not found');
+    if (!sheet.items.length) throw new BadRequestException('This sheet has no completed deliveries');
+
+    const date = sheet.date.toISOString().slice(0, 10);
+    const pdfs: Array<{ name: string; buffer: Buffer }> = [];
+    const failed: string[] = [];
+    const concurrency = 5;
+    for (let i = 0; i < sheet.items.length; i += concurrency) {
+      const batch = sheet.items.slice(i, i + concurrency);
+      const results = await Promise.allSettled(
+        batch.map((item) => this.getDeliveryReceiptPdf(vendorId, item.id, branding)),
+      );
+      results.forEach((result, index) => {
+        const item = batch[index];
+        const code = item.customer.customerCode.replace(/[^a-zA-Z0-9_-]/g, '_');
+        if (result.status === 'fulfilled') {
+          pdfs.push({ name: `${code}-${date}.pdf`, buffer: result.value });
+        } else {
+          this.logger.warn(`Could not generate delivery receipt for item ${item.id}: ${result.reason}`);
+          failed.push(`${code} (${item.id})`);
+        }
+      });
+    }
+
+    if (!pdfs.length) throw new BadRequestException('Could not generate any receipts for this sheet');
+    const failureReport = failed.length
+      ? ['Receipts could not be generated for these deliveries:', '', ...failed].join('\r\n')
+      : undefined;
+    return { buffer: packPdfZip(pdfs, failureReport), filename: `Receipts_${date}.zip` };
   }
 
   /** The same frozen snapshot as the PDF, as data for the dashboard's thermal printer renderer. */

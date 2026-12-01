@@ -1,5 +1,6 @@
 import { BadRequestException, NotFoundException, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { unzipSync } from 'fflate';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import PDFDocument = require('pdfkit');
 import { DailySheetService } from './daily-sheet.service';
@@ -114,6 +115,33 @@ describe('DailySheetService.getDeliveryReceiptData', () => {
   it.each(['PENDING', 'EMPTY_ONLY', 'NOT_AVAILABLE', 'VOIDED'])('has no receipt for a %s delivery', async (status) => {
     const { service } = makeService(completedItem({ status }));
     await expect(service.getDeliveryReceiptData(VENDOR, 'item-1')).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('DailySheetService.getDeliveryReceiptsZip', () => {
+  it('packs separate PDFs for repeated customers from the requested vendor sheet', async () => {
+    const item = completedItem();
+    const { service, prisma } = makeService(item);
+    const findFirst = jest.fn().mockResolvedValue({
+      date: item.dailySheet.date,
+      items: [item, { ...item, id: 'item-2' }],
+    });
+    Object.assign(prisma, { dailySheet: { findFirst } });
+
+    const { buffer, filename } = await service.getDeliveryReceiptsZip(VENDOR, 'sheet-1', lorem);
+    const files = unzipSync(buffer);
+
+    expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'sheet-1', vendorId: VENDOR },
+      select: expect.objectContaining({
+        items: expect.objectContaining({ where: { status: 'COMPLETED' } }),
+      }),
+    }));
+    expect(filename).toBe('Receipts_2026-11-20.zip');
+    expect(Object.keys(files).sort()).toEqual(['B0235-2026-11-20.pdf', 'B0235-2026-11-20_2.pdf']);
+    for (const pdf of Object.values(files)) {
+      expect(Buffer.from(pdf).subarray(0, 5).toString()).toBe('%PDF-');
+    }
   });
 });
 

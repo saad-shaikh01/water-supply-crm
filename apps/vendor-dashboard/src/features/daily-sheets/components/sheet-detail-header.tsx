@@ -2,7 +2,7 @@
 
 import { Button } from '@water-supply-crm/ui';
 import { StatusBadge } from '../../../components/shared/status-badge';
-import { ArrowLeft, ArrowRightLeft, Download, History, Printer, ShieldAlert, ShieldCheck, Truck, User, Users } from 'lucide-react';
+import { ArrowLeft, ArrowRightLeft, Download, History, Loader2, Printer, ShieldAlert, ShieldCheck, Truck, User, Users } from 'lucide-react';
 import type { SheetCrewMember } from '@water-supply-crm/types';
 
 interface SheetDetailHeaderProps {
@@ -19,6 +19,9 @@ interface SheetDetailHeaderProps {
   isClosed: boolean;
   canEditCrew: boolean;
   canExport: boolean;
+  hasCompletedDeliveries: boolean;
+  downloadingReceipts: boolean;
+  onDownloadReceipts: () => void;
   onBack: () => void;
   onSwap: () => void;
   onExportPdf: () => void;
@@ -38,6 +41,9 @@ export function SheetDetailHeader({
   isClosed,
   canEditCrew,
   canExport,
+  hasCompletedDeliveries,
+  downloadingReceipts,
+  onDownloadReceipts,
   onBack,
   onSwap,
   onExportPdf,
@@ -110,7 +116,19 @@ export function SheetDetailHeader({
           )}
         </div>
       </div>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {hasCompletedDeliveries && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-2 rounded-full"
+            disabled={downloadingReceipts}
+            onClick={onDownloadReceipts}
+          >
+            {downloadingReceipts ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+            {downloadingReceipts ? 'Preparing receipts…' : 'Download Receipts ZIP'}
+          </Button>
+        )}
         {!isClosed && canEditCrew && (
           <Button
             variant="outline"

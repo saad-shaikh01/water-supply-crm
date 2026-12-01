@@ -40,6 +40,7 @@ import type { DeliveryItem, DeliveryItemMoveLogEntry, LoadTrip, VehicleDailyChec
 import { useAuthStore } from '../../../store/auth.store';
 import { usePermissions } from '../../authz/hooks/use-permissions';
 import { SheetDetailHeader } from './sheet-detail-header';
+import { saveBlob } from '../../van-cash-ledger/lib/download-file';
 import { LoadTripsSection } from './load-trips-section';
 import { DeliveryItemsList } from './delivery-items-list';
 import { SheetCashOutSection } from './sheet-cash-out-section';
@@ -349,6 +350,7 @@ export function SheetDetail({ sheetId }: SheetDetailProps) {
   const [voidTargetItem, setVoidTargetItem] = useState<DeliveryItem | null>(null);
   const [correctClosedItem, setCorrectClosedItem] = useState<DeliveryItem | null>(null);
   const [auditLogOpen, setAuditLogOpen] = useState(false);
+  const [downloadingReceipts, setDownloadingReceipts] = useState(false);
   const { location: driverLocation, requestLocation } = useDriverLocation();
 
   // Continuously publish driver GPS to the tracking backend while the sheet is open.
@@ -699,6 +701,18 @@ export function SheetDetail({ sheetId }: SheetDetailProps) {
     }
   };
 
+  const handleDownloadReceipts = async () => {
+    setDownloadingReceipts(true);
+    try {
+      const res = await dailySheetsApi.downloadReceiptsZip(sheetId);
+      saveBlob(res.data, `Receipts_${data.date.slice(0, 10)}.zip`);
+    } catch {
+      toast.error('Could not download delivery receipts. Please try again.');
+    } finally {
+      setDownloadingReceipts(false);
+    }
+  };
+
   const handlePrintInvoice = async () => {
     try {
       const res = await dailySheetsApi.exportInvoice(sheetId);
@@ -724,6 +738,9 @@ export function SheetDetail({ sheetId }: SheetDetailProps) {
         isClosed={isClosed}
         canEditCrew={canSwapAssignment}
         canExport={canExport}
+        hasCompletedDeliveries={items.some((item) => item.status === 'COMPLETED')}
+        downloadingReceipts={downloadingReceipts}
+        onDownloadReceipts={handleDownloadReceipts}
         onBack={() => router.back()}
         onSwap={() => dispatch({ type: 'OPEN_SWAP' })}
         onExportPdf={handleExportPdf}
