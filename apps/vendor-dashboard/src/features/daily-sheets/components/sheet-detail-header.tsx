@@ -117,18 +117,16 @@ export function SheetDetailHeader({
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {hasCompletedDeliveries && (
-          <Button
-            variant="outline"
-            size="sm"
-            className="gap-2 rounded-full"
-            disabled={downloadingReceipts}
-            onClick={onDownloadReceipts}
-          >
-            {downloadingReceipts ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-            {downloadingReceipts ? 'Preparing receipts…' : 'Download Receipts ZIP'}
-          </Button>
-        )}
+        <Button
+          variant="outline"
+          size="sm"
+          className="gap-2 rounded-full"
+          disabled={!hasCompletedDeliveries || downloadingReceipts}
+          onClick={onDownloadReceipts}
+        >
+          {downloadingReceipts ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+          {downloadingReceipts ? 'Preparing receipts…' : 'Download Receipts ZIP'}
+        </Button>
         {!isClosed && canEditCrew && (
           <Button
             variant="outline"
@@ -151,6 +149,9 @@ export function SheetDetailHeader({
         <Button variant="outline" size="icon" className="rounded-full" onClick={onPrintInvoice} title="Print Invoice">
           <Printer className="h-4 w-4" />
         </Button>
+        {!hasCompletedDeliveries && (
+          <p className="basis-full text-xs text-muted-foreground">Receipts are available after a delivery is completed.</p>
+        )}
       </div>
     </div>
   );
