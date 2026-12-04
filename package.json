@@ -160,5 +160,14 @@
     "tailwindcss-animate": "^1.0.7",
     "zod": "^4.3.6",
     "zustand": "^5.0.11"
+  },
+  "allowScripts": {
+    "prisma@6.19.2": true,
+    "nx@22.4.5": true,
+    "sharp@0.34.5": true,
+    "unrs-resolver@1.11.1": true,
+    "protobufjs@7.5.4": true,
+    "msgpackr-extract@3.0.3": true,
+    "less@4.5.1": true
   }
 }

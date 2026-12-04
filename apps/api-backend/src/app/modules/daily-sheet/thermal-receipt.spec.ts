@@ -95,6 +95,40 @@ describe('DailySheetService.getDeliveryReceiptData', () => {
     expect(data).toMatchObject({ depositCash: 500, depositBottles: 2, previousMonthOutstanding: 750 });
   });
 
+  it("subtracts the delivery's own ledger rows, inserted just after deliveredAt (regression)", async () => {
+    const deliveredAt = new Date('2026-12-02T04:57:20.795Z');
+    const monthly = completedItem({
+      deliveredAt,
+      financialBalanceAfter: 3750,
+      customer: { name: 'M', customerCode: 'M1', phoneNumber: null, paymentType: 'MONTHLY', financialBalance: 3750 },
+      dailySheet: { date: new Date('2026-12-02T00:00:00Z'), vendorId: VENDOR, vendor: { name: 'Lorem' }, van: { plateNumber: 'V1' } },
+    });
+    const { service, prisma } = makeService(monthly);
+    const rows = [
+      { type: 'DELIVERY', amount: 750, dailySheetItemId: 'item-1', createdAt: new Date(deliveredAt.getTime() + 21) },
+      // a later, unrelated payment must stay out of this historical receipt
+      { type: 'PAYMENT', amount: -1000, dailySheetItemId: null, createdAt: new Date(deliveredAt.getTime() + 60_000) },
+    ];
+    const matches = (row: (typeof rows)[number], where: any) =>
+      (!where.type || row.type === where.type) &&
+      row.createdAt >= where.createdAt.gte &&
+      where.OR.some((c: any) =>
+        c.createdAt ? row.createdAt <= c.createdAt.lte : row.dailySheetItemId === c.dailySheetItemId,
+      );
+    Object.assign(prisma, {
+      transaction: {
+        aggregate: async ({ where }: any) => ({
+          _sum: { amount: rows.filter((r) => matches(r, where)).reduce((sum, r) => sum + r.amount, 0) },
+        }),
+      },
+    });
+
+    await expect(service.getDeliveryReceiptData(VENDOR, 'item-1')).resolves.toMatchObject({
+      previousMonthOutstanding: 3000,
+      financialBalanceAfter: 3750,
+    });
+  });
+
   it("never prints the walk-in placeholder van's internal plate", async () => {
     const walkIn = completedItem({
       dailySheet: { date: new Date('2026-11-20T00:00:00Z'), vendorId: VENDOR, vendor: { name: 'Lorem' }, van: { plateNumber: `WALK-IN-${VENDOR}` } },

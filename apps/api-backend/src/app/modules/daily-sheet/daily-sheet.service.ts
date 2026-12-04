@@ -5838,7 +5838,7 @@ export class DailySheetService implements OnModuleInit {
             item.customerId,
             item.financialBalanceAfter ?? item.customer.financialBalance,
             item.dailySheet.date,
-            deliveredAt,
+            { asOf: deliveredAt, itemId: item.id },
           )
         : undefined;
 
@@ -6058,23 +6058,26 @@ export class DailySheetService implements OnModuleInit {
     currentFinancialBalance: number,
     referenceDate: Date,
     /**
-     * Upper bound for "this month's activity" — defaults to unbounded (today),
-     * which is correct for the live submitDelivery send (nothing later exists
-     * yet). Pass the delivery's own timestamp when reconstructing a HISTORICAL
-     * receipt (getDeliveryReceiptPdf) — otherwise later deliveries/payments
-     * made after that receipt's date leak into this month's netting and the
-     * figure silently drifts every time something new happens to the customer.
+     * Omit for the live submitDelivery send (nothing later exists yet). Pass it
+     * when reconstructing a HISTORICAL receipt, otherwise later deliveries and
+     * payments leak into this month's netting. `asOf` is the delivery's own
+     * timestamp; `itemId` keeps that delivery's own ledger rows in the window,
+     * because they are inserted a few ms AFTER deliveredAt is stamped.
      */
-    asOf?: Date,
+    snapshot?: { asOf: Date; itemId: string },
   ): Promise<number> {
     const curMonthStart = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), 1);
     const nextMonthStart = new Date(referenceDate.getFullYear(), referenceDate.getMonth() + 1, 1);
+    const upToSnapshot = snapshot && {
+      OR: [{ createdAt: { lte: snapshot.asOf } }, { dailySheetItemId: snapshot.itemId }],
+    };
     const [agg, payments] = await Promise.all([
       db.transaction.aggregate({
         where: {
           customerId,
           vendorId,
-          createdAt: asOf ? { gte: curMonthStart, lte: asOf } : { gte: curMonthStart },
+          createdAt: { gte: curMonthStart },
+          ...upToSnapshot,
         },
         _sum: { amount: true },
       }),
@@ -6083,9 +6086,8 @@ export class DailySheetService implements OnModuleInit {
           customerId,
           vendorId,
           type: 'PAYMENT',
-          createdAt: asOf
-            ? { gte: curMonthStart, lte: asOf }
-            : { gte: curMonthStart, lt: nextMonthStart },
+          createdAt: snapshot ? { gte: curMonthStart } : { gte: curMonthStart, lt: nextMonthStart },
+          ...upToSnapshot,
         },
         _sum: { amount: true },
       }),
