@@ -15,7 +15,8 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { PrismaService } from '@water-supply-crm/database';
 import { QUEUE_NAMES, JOB_NAMES, NOTIFICATION_EVENTS } from '@water-supply-crm/queue';
-import { DeliveryStatus, PaymentType, TransactionType, NotificationType, NotificationChannel, Prisma, CrewRole, UserRole, DailySheetKind, DeliveryChannel } from '@prisma/client';
+import { DeliveryStatus, PaymentType, TransactionType, NotificationType, NotificationChannel, Prisma, CrewRole, UserRole, DailySheetKind, DeliveryChannel, MoveReason } from '@prisma/client';
+import { randomUUID } from 'crypto';
 import { GenerateSheetsDto } from './dto/generate-sheets.dto';
 import { SubmitDeliveryDto } from './dto/submit-delivery.dto';
 import { LoadOutDto } from './dto/load-out.dto';
@@ -36,6 +37,7 @@ import { AddAdhocItemDto } from './dto/add-adhoc-item.dto';
 import { AddCorrectionItemDto } from './dto/add-correction-item.dto';
 import { RecordWalkInDeliveryDto } from './dto/record-walk-in-delivery.dto';
 import { MoveDeliveryItemsDto } from './dto/move-delivery-items.dto';
+import { ReassignRemainingDto } from './dto/reassign-remaining.dto';
 import { VoidDeliveryDto } from './dto/void-delivery.dto';
 import { CorrectDeliveryDto } from './dto/correct-delivery.dto';
 import { paginate } from '../../common/helpers/paginate';
@@ -5310,128 +5312,428 @@ export class DailySheetService implements OnModuleInit {
       }
     }
 
-    return this.prisma.$transaction(async (tx) => {
-      let ensured: { sheet: { id: string; isClosed: boolean }; createdNewSheet: boolean };
-      try {
-        ensured = await this.ensureSheetForVanDate(tx, vendorId, dto.destinationVanId, dto.destinationDate);
-      } catch (err) {
-        // Lost a concurrent race to create the same (vendorId, vanId, date) sheet —
-        // the other transaction already committed it; fetch and use that one instead.
-        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-          const existing = await tx.dailySheet.findFirst({
-            where: { vendorId, vanId: dto.destinationVanId, date: { gte: startOfDestDay, lte: endOfDestDay } },
-          });
-          if (!existing) throw err;
-          ensured = { sheet: existing, createdNewSheet: false };
-        } else {
-          throw err;
-        }
-      }
+    return this.prisma.$transaction((tx) =>
+      this.moveItemsToDestinationTx(tx, user, {
+        items,
+        destinationVanId: dto.destinationVanId,
+        destinationDate: dto.destinationDate,
+        meta: { reason: dto.reason, note: dto.note?.trim() || undefined },
+      }),
+    );
+  }
 
-      if (ensured.sheet.isClosed) {
-        throw new ConflictException('Cannot move to a closed sheet');
-      }
+  /**
+   * Shared in-transaction core of every move flow (single/bulk move AND Van
+   * Breakdown reassign): get-or-create the destination sheet, reject a closed
+   * destination / duplicate customer+product, then update each item IN PLACE
+   * and write its move-log + audit rows. Behaviour is the original
+   * moveDeliveryItems transaction body, unchanged â€” `meta` only adds the
+   * optional reason/note/batchId columns (omitted when unset so a plain move
+   * writes the exact same rows as before).
+   */
+  private async moveItemsToDestinationTx(
+    tx: Prisma.TransactionClient,
+    user: AuthUser,
+    args: {
+      items: Array<{
+        id: string;
+        dailySheetId: string;
+        customerId: string;
+        sequence: number;
+        status: DeliveryStatus;
+        dailySheet: { vanId: string; date: Date };
+      }>;
+      destinationVanId: string;
+      destinationDate: string;
+      meta?: { reason?: MoveReason; note?: string; batchId?: string };
+    },
+  ) {
+    const vendorId = user.vendorId;
+    const { items, meta } = args;
+    const destinationDate = new Date(args.destinationDate);
+    const startOfDestDay = new Date(destinationDate);
+    startOfDestDay.setHours(0, 0, 0, 0);
+    const endOfDestDay = new Date(destinationDate);
+    endOfDestDay.setHours(23, 59, 59, 999);
 
-      const destinationSheetId = ensured.sheet.id;
-
-      const existingDestItems = await tx.dailySheetItem.findMany({
-        where: {
-          dailySheetId: destinationSheetId,
-          status: { not: 'CANCELLED' },
-          OR: items.map((i) => ({ customerId: i.customerId, productId: i.productId })),
-        },
-        select: { customerId: true, customer: { select: { name: true } } },
-      });
-      if (existingDestItems.length > 0) {
-        const names = existingDestItems.map((i) => i.customer.name).join(', ');
-        throw new ConflictException(
-          `${names} already ${existingDestItems.length > 1 ? 'have' : 'has'} an active delivery on the destination sheet`,
-        );
-      }
-
-      const maxSeq = await tx.dailySheetItem.aggregate({
-        where: { dailySheetId: destinationSheetId },
-        _max: { sequence: true },
-      });
-      let nextSequence = (maxSeq._max.sequence ?? 0) + 1;
-
-      for (const item of items) {
-        const before = {
-          dailySheetId: item.dailySheetId,
-          vanId: item.dailySheet.vanId,
-          date: item.dailySheet.date,
-          sequence: item.sequence,
-          status: item.status,
-        };
-
-        const updated = await tx.dailySheetItem.update({
-          where: { id: item.id },
-          data: { dailySheetId: destinationSheetId, sequence: nextSequence, status: 'PENDING' },
+    let ensured: { sheet: { id: string; isClosed: boolean }; createdNewSheet: boolean };
+    try {
+      ensured = await this.ensureSheetForVanDate(tx, vendorId, args.destinationVanId, args.destinationDate);
+    } catch (err) {
+      // Lost a concurrent race to create the same (vendorId, vanId, date) sheet â€”
+      // the other transaction already committed it; fetch and use that one instead.
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        const existing = await tx.dailySheet.findFirst({
+          where: { vendorId, vanId: args.destinationVanId, date: { gte: startOfDestDay, lte: endOfDestDay } },
         });
-        nextSequence++;
-
-        // Customer Move/Transfer footprint — the queryable counterpart to the
-        // AuditLog entry below. AuditLog stays (existing history-dialog reads
-        // it by entityId), but this is what lets the SOURCE sheet answer "who
-        // got moved out of me" without parsing changes JSON, and the
-        // destination answer "who got moved into me" the same way. One row
-        // per hop — item.id stays stable across moves, so a second move later
-        // just adds another row (full lineage, not overwritten).
-        await tx.deliveryItemMoveLog.create({
-          data: {
-            vendorId,
-            itemId: item.id,
-            customerId: item.customerId,
-            fromSheetId: item.dailySheetId,
-            toSheetId: destinationSheetId,
-            movedById: user.userId,
-          },
-        });
-
-        await this.audit.log({
-          vendorId,
-          userId: user.userId,
-          userName: user.name,
-          action: 'CUSTOMER_DELIVERY_MOVED',
-          entity: 'DailySheetItem',
-          entityId: item.id,
-          changes: {
-            before,
-            after: {
-              dailySheetId: destinationSheetId,
-              vanId: dto.destinationVanId,
-              date: dto.destinationDate,
-              sequence: updated.sequence,
-              status: updated.status,
-            },
-          },
-        });
+        if (!existing) throw err;
+        ensured = { sheet: existing, createdNewSheet: false };
+      } else {
+        throw err;
       }
+    }
 
-      // Conversations move with their items — re-sync the denormalized inbox
-      // context (sheet/van/driver/date) to the destination sheet (LOCKED §5.6
-      // consistency rule; display/filter data only, never authorization).
-      const destSheet = await tx.dailySheet.findUniqueOrThrow({
-        where: { id: destinationSheetId },
-        select: { vanId: true, salesmanId: true, date: true },
+    if (ensured.sheet.isClosed) {
+      throw new ConflictException('Cannot move to a closed sheet');
+    }
+
+    const destinationSheetId = ensured.sheet.id;
+
+    const existingDestItems = await tx.dailySheetItem.findMany({
+      where: {
+        dailySheetId: destinationSheetId,
+        status: { not: 'CANCELLED' },
+        OR: items.map((i: any) => ({ customerId: i.customerId, productId: i.productId })),
+      },
+      select: { customerId: true, customer: { select: { name: true } } },
+    });
+    if (existingDestItems.length > 0) {
+      const names = existingDestItems.map((i) => i.customer.name).join(', ');
+      throw new ConflictException(
+        `${names} already ${existingDestItems.length > 1 ? 'have' : 'has'} an active delivery on the destination sheet`,
+      );
+    }
+
+    const maxSeq = await tx.dailySheetItem.aggregate({
+      where: { dailySheetId: destinationSheetId },
+      _max: { sequence: true },
+    });
+    let nextSequence = (maxSeq._max.sequence ?? 0) + 1;
+
+    for (const item of items) {
+      const before = {
+        dailySheetId: item.dailySheetId,
+        vanId: item.dailySheet.vanId,
+        date: item.dailySheet.date,
+        sequence: item.sequence,
+        status: item.status,
+      };
+
+      const updated = await tx.dailySheetItem.update({
+        where: { id: item.id },
+        data: { dailySheetId: destinationSheetId, sequence: nextSequence, status: 'PENDING' },
       });
-      await tx.conversation.updateMany({
-        where: { dailySheetItemId: { in: items.map((i) => i.id) } },
+      nextSequence++;
+
+      // Customer Move/Transfer footprint â€” the queryable counterpart to the
+      // AuditLog entry below. AuditLog stays (existing history-dialog reads
+      // it by entityId), but this is what lets the SOURCE sheet answer "who
+      // got moved out of me" without parsing changes JSON, and the
+      // destination answer "who got moved into me" the same way. One row
+      // per hop â€” item.id stays stable across moves, so a second move later
+      // just adds another row (full lineage, not overwritten).
+      await tx.deliveryItemMoveLog.create({
         data: {
-          dailySheetId: destinationSheetId,
-          vanId: destSheet.vanId,
-          salesmanId: destSheet.salesmanId,
-          deliveryDate: destSheet.date,
+          vendorId,
+          itemId: item.id,
+          customerId: item.customerId,
+          fromSheetId: item.dailySheetId,
+          toSheetId: destinationSheetId,
+          movedById: user.userId,
+          ...(meta?.reason ? { reason: meta.reason } : {}),
+          ...(meta?.note ? { note: meta.note } : {}),
+          ...(meta?.batchId ? { batchId: meta.batchId } : {}),
+        },
+      });
+
+      await this.audit.log({
+        vendorId,
+        userId: user.userId,
+        userName: user.name,
+        action: 'CUSTOMER_DELIVERY_MOVED',
+        entity: 'DailySheetItem',
+        entityId: item.id,
+        changes: {
+          before,
+          after: {
+            dailySheetId: destinationSheetId,
+            vanId: args.destinationVanId,
+            date: args.destinationDate,
+            sequence: updated.sequence,
+            status: updated.status,
+            ...(meta?.reason ? { reason: meta.reason } : {}),
+            ...(meta?.batchId ? { batchId: meta.batchId } : {}),
+          },
+          ...(meta?.note ? { reason: meta.note } : {}),
+        },
+      });
+    }
+
+    // Conversations move with their items â€” re-sync the denormalized inbox
+    // context (sheet/van/driver/date) to the destination sheet (LOCKED Â§5.6
+    // consistency rule; display/filter data only, never authorization).
+    const destSheet = await tx.dailySheet.findUniqueOrThrow({
+      where: { id: destinationSheetId },
+      select: { vanId: true, salesmanId: true, date: true },
+    });
+    await tx.conversation.updateMany({
+      where: { dailySheetItemId: { in: items.map((i) => i.id) } },
+      data: {
+        dailySheetId: destinationSheetId,
+        vanId: destSheet.vanId,
+        salesmanId: destSheet.salesmanId,
+        deliveryDate: destSheet.date,
+      },
+    });
+
+    return {
+      destinationSheetId,
+      createdNewSheet: ensured.createdNewSheet,
+      movedCount: items.length,
+    };
+  }
+
+  /**
+   * Van Breakdown / Reassign Remaining (docs/features/van-breakdown-reassign.md).
+   * Moves the still-open stops of ONE sheet to one or more other vans in a
+   * single all-or-nothing transaction. One group = "everything to one van",
+   * several groups = split. Reuses the in-place move core above, so the
+   * customer-level guarantees (no CANCELLED miscount, conversations follow,
+   * move log + audit per item) are identical to a plain move. The only new
+   * columns written are reason / note / batchId on the move log.
+   */
+  async reassignRemaining(user: AuthUser, sheetId: string, dto: ReassignRemainingDto) {
+    const vendorId = user.vendorId;
+
+    const sheet = await this.prisma.dailySheet.findFirst({
+      where: { id: sheetId, vendorId },
+      select: { id: true, vanId: true, date: true, isClosed: true, kind: true },
+    });
+    if (!sheet) throw new NotFoundException('Daily sheet not found');
+    if (sheet.kind === DailySheetKind.WALK_IN) {
+      throw new BadRequestException('Walk-in sheets have no route to reassign');
+    }
+    if (sheet.isClosed) {
+      throw new ConflictException('This sheet is closed â€” remaining stops cannot be reassigned');
+    }
+
+    const destinationDate = new Date(dto.destinationDate);
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    if (destinationDate < todayStart) {
+      throw new BadRequestException('Cannot move to a past date');
+    }
+    const startOfDestDay = new Date(destinationDate);
+    startOfDestDay.setHours(0, 0, 0, 0);
+    const endOfDestDay = new Date(destinationDate);
+    endOfDestDay.setHours(23, 59, 59, 999);
+    const sameDayAsSource = sheet.date >= startOfDestDay && sheet.date <= endOfDestDay;
+
+    const vanIds = dto.groups.map((g) => g.destinationVanId);
+    if (new Set(vanIds).size !== vanIds.length) {
+      throw new BadRequestException('Each destination van may appear only once');
+    }
+    if (sameDayAsSource && vanIds.includes(sheet.vanId)) {
+      throw new ConflictException("Cannot reassign onto this sheet's own van for the same date");
+    }
+    const allItemIds = dto.groups.flatMap((g) => g.itemIds);
+    if (new Set(allItemIds).size !== allItemIds.length) {
+      throw new BadRequestException('A delivery cannot be assigned to more than one van');
+    }
+
+    const items = await this.prisma.dailySheetItem.findMany({
+      where: { id: { in: allItemIds } },
+      include: {
+        dailySheet: { select: { id: true, vendorId: true, vanId: true, date: true, isClosed: true } },
+        customer: { select: { id: true, name: true } },
+      },
+    });
+    if (items.length !== allItemIds.length) {
+      throw new NotFoundException('One or more delivery items not found');
+    }
+    for (const item of items) {
+      if (item.dailySheet.vendorId !== vendorId) {
+        throw new NotFoundException('One or more delivery items not found');
+      }
+      if (item.dailySheetId !== sheet.id) {
+        throw new BadRequestException(`${item.customer.name} is not on this sheet`);
+      }
+      if (!DailySheetService.MOVE_ELIGIBLE_STATUSES.includes(item.status)) {
+        throw new ConflictException(`${item.customer.name}'s delivery is ${item.status} and cannot be moved`);
+      }
+    }
+
+    const vans = await this.prisma.van.findMany({
+      where: { id: { in: vanIds }, vendorId, isActive: true },
+      select: { id: true },
+    });
+    if (vans.length !== vanIds.length) {
+      throw new NotFoundException('Destination van not found');
+    }
+
+    const itemById = new Map(items.map((i) => [i.id, i]));
+    const batchId = randomUUID();
+    const meta = { reason: dto.reason, note: dto.note?.trim() || undefined, batchId };
+
+    return this.prisma.$transaction(async (tx) => {
+      const destinations: Array<{
+        vanId: string;
+        sheetId: string;
+        createdNewSheet: boolean;
+        count: number;
+      }> = [];
+      for (const group of dto.groups) {
+        const r = await this.moveItemsToDestinationTx(tx, user, {
+          items: group.itemIds.map((id) => itemById.get(id)!),
+          destinationVanId: group.destinationVanId,
+          destinationDate: dto.destinationDate,
+          meta,
+        });
+        destinations.push({
+          vanId: group.destinationVanId,
+          sheetId: r.destinationSheetId,
+          createdNewSheet: r.createdNewSheet,
+          count: r.movedCount,
+        });
+      }
+
+      // One batch-level breadcrumb on the SOURCE sheet (per-item rows already
+      // exist) so the sheet's own history shows the reassign as a single event.
+      await this.audit.log({
+        vendorId,
+        userId: user.userId,
+        userName: user.name,
+        action: 'SHEET_REMAINING_REASSIGNED',
+        entity: 'DailySheet',
+        entityId: sheet.id,
+        changes: {
+          after: {
+            batchId,
+            reason: dto.reason,
+            destinationDate: dto.destinationDate,
+            destinations: destinations.map((d) => ({ vanId: d.vanId, sheetId: d.sheetId, count: d.count })),
+          },
+          ...(meta.note ? { reason: meta.note } : {}),
         },
       });
 
       return {
-        destinationSheetId,
-        createdNewSheet: ensured.createdNewSheet,
-        movedCount: items.length,
+        batchId,
+        movedCount: allItemIds.length,
+        destinations,
       };
     });
   }
+
+  /**
+   * Data for the Reassign Remaining dialog: the source sheet's movable stops in
+   * route order, how many stops can't move (already delivered etc.), and the
+   * per-van options (same shape as destination-options plus the van's current
+   * stop load on the chosen date, so the picker can show "Van 2 â€” 14 stops").
+   */
+  async getReassignPreview(vendorId: string, sheetId: string, date?: string) {
+    const sheet = await this.prisma.dailySheet.findFirst({
+      where: { id: sheetId, vendorId },
+      select: {
+        id: true,
+        date: true,
+        isClosed: true,
+        kind: true,
+        vanId: true,
+        van: { select: { id: true, plateNumber: true } },
+      },
+    });
+    if (!sheet) throw new NotFoundException('Daily sheet not found');
+
+    const items = await this.prisma.dailySheetItem.findMany({
+      where: { dailySheetId: sheetId },
+      orderBy: { sequence: 'asc' },
+      select: {
+        id: true,
+        sequence: true,
+        status: true,
+        customer: { select: { id: true, name: true, customerCode: true, address: true } },
+        product: { select: { id: true, name: true } },
+      },
+    });
+    const movable = items.filter((i) => DailySheetService.MOVE_ELIGIBLE_STATUSES.includes(i.status));
+    const notMovable = items.filter(
+      (i) => !DailySheetService.MOVE_ELIGIBLE_STATUSES.includes(i.status) && i.status !== 'CANCELLED',
+    );
+
+    const targetDate = date ?? sheet.date.toISOString().slice(0, 10);
+    const options = await this.getDestinationOptions(vendorId, targetDate);
+    const sheetIds = options.map((o) => o.sheetId).filter((id): id is string => !!id);
+    const loadRows = sheetIds.length
+      ? await this.prisma.dailySheetItem.groupBy({
+          by: ['dailySheetId', 'status'],
+          where: { dailySheetId: { in: sheetIds }, status: { not: 'CANCELLED' } },
+          _count: { id: true },
+        })
+      : [];
+    const loadBySheet = new Map<string, { totalStops: number; pendingStops: number }>();
+    for (const row of loadRows) {
+      const cur = loadBySheet.get(row.dailySheetId) ?? { totalStops: 0, pendingStops: 0 };
+      cur.totalStops += row._count.id;
+      if (DailySheetService.MOVE_ELIGIBLE_STATUSES.includes(row.status)) cur.pendingStops += row._count.id;
+      loadBySheet.set(row.dailySheetId, cur);
+    }
+
+    return {
+      sheet: {
+        id: sheet.id,
+        date: sheet.date,
+        isClosed: sheet.isClosed,
+        kind: sheet.kind,
+        van: sheet.van,
+      },
+      items: movable,
+      notMovableCount: notMovable.length,
+      vans: options.map((o) => ({
+        ...o,
+        isSource: o.vanId === sheet.vanId,
+        totalStops: o.sheetId ? (loadBySheet.get(o.sheetId)?.totalStops ?? 0) : 0,
+        pendingStops: o.sheetId ? (loadBySheet.get(o.sheetId)?.pendingStops ?? 0) : 0,
+      })),
+    };
+  }
+
+  /**
+   * Reassign report: how many stops were moved, grouped by reason and by the
+   * van they left, over a date range (by movedAt). Only rows that carry a
+   * reason (i.e. written by the Reassign flow or a reason-tagged move).
+   */
+  async getReassignReport(vendorId: string, dateFrom: string, dateTo: string) {
+    const from = new Date(dateFrom);
+    from.setHours(0, 0, 0, 0);
+    const to = new Date(dateTo);
+    to.setHours(23, 59, 59, 999);
+
+    const logs = await this.prisma.deliveryItemMoveLog.findMany({
+      where: { vendorId, reason: { not: null }, movedAt: { gte: from, lte: to } },
+      select: {
+        reason: true,
+        batchId: true,
+        movedAt: true,
+        fromSheet: { select: { van: { select: { id: true, plateNumber: true } } } },
+      },
+    });
+
+    const byReason: Record<string, number> = {};
+    const byVan = new Map<string, { vanId: string; plateNumber: string; total: number; byReason: Record<string, number> }>();
+    const batches = new Set<string>();
+    for (const log of logs) {
+      const reason = log.reason as string;
+      byReason[reason] = (byReason[reason] ?? 0) + 1;
+      if (log.batchId) batches.add(log.batchId);
+      const van = log.fromSheet.van;
+      const row =
+        byVan.get(van.id) ?? { vanId: van.id, plateNumber: van.plateNumber, total: 0, byReason: {} };
+      row.total += 1;
+      row.byReason[reason] = (row.byReason[reason] ?? 0) + 1;
+      byVan.set(van.id, row);
+    }
+
+    return {
+      dateFrom,
+      dateTo,
+      totalMoved: logs.length,
+      reassignBatches: batches.size,
+      byReason,
+      byVan: Array.from(byVan.values()).sort((a, b) => b.total - a.total),
+    };
+  }
+
 
   /**
    * Per-van projection for the move-customer destination picker: which vans

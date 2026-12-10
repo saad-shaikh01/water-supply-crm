@@ -9,6 +9,8 @@ import { CheckinDialog } from './dialogs/checkin-dialog';
 import { NewTripDialog } from './dialogs/new-trip-dialog';
 import { SwapDialog } from './dialogs/swap-dialog';
 import { MoveCustomerDialog } from './dialogs/move-customer-dialog';
+import { ReassignRemainingDialog } from './dialogs/reassign-remaining-dialog';
+import { moveReasonLabel } from './move-reason';
 import { CrewConfirmDialog } from './dialogs/crew-confirm-dialog';
 import { ReconcileDialog } from './dialogs/reconcile-dialog';
 import { ForceCloseDialog } from './dialogs/force-close-dialog';
@@ -359,6 +361,7 @@ export function SheetDetail({ sheetId }: SheetDetailProps) {
   const [movedOutExpanded, setMovedOutExpanded] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [moveTargetIds, setMoveTargetIds] = useState<string[] | null>(null);
+  const [reassignOpen, setReassignOpen] = useState(false);
   const [voidTargetItem, setVoidTargetItem] = useState<DeliveryItem | null>(null);
   const [correctClosedItem, setCorrectClosedItem] = useState<DeliveryItem | null>(null);
   const [auditLogOpen, setAuditLogOpen] = useState(false);
@@ -917,6 +920,23 @@ export function SheetDetail({ sheetId }: SheetDetailProps) {
         </div>
       )}
 
+      {/* Van Breakdown / Reassign Remaining — one-click hand-off of every stop that
+          is still open on this sheet to another van (or split across several). */}
+      {!isWalkIn && !isClosed && canMoveCustomer && items.some((i) => ['PENDING', 'NOT_AVAILABLE', 'RESCHEDULED'].includes(i.status)) && (
+        <div className="rounded-2xl border border-border/40 bg-accent/10 px-4 py-3 flex items-center gap-3 flex-wrap">
+          <Truck className="h-5 w-5 text-primary flex-shrink-0" />
+          <div className="flex-1 min-w-[200px]">
+            <p className="text-sm font-bold">Van can&apos;t finish the route?</p>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Hand the remaining customers to another van for the day.
+            </p>
+          </div>
+          <Button size="sm" variant="outline" className="rounded-full" onClick={() => setReassignOpen(true)}>
+            Reassign remaining
+          </Button>
+        </div>
+      )}
+
       {/* Customer Move/Transfer footprint (source side) — items that left this
           sheet via moveDeliveryItems() are gone from `items` entirely (their
           dailySheetId now points elsewhere), so without this the sheet would
@@ -961,6 +981,8 @@ export function SheetDetail({ sheetId }: SheetDetailProps) {
                           → Van {log.otherSheet.van?.plateNumber ?? '—'} ·{' '}
                           {new Date(log.otherSheet.date).toLocaleDateString('en-PK', { day: 'numeric', month: 'short' })}
                           {' · by '}{log.movedBy.name}
+                          {moveReasonLabel(log.reason) && ` · ${moveReasonLabel(log.reason)}`}
+                          {log.note && ` — ${log.note}`}
                         </p>
                       </div>
                       <Button
@@ -1841,6 +1863,12 @@ export function SheetDetail({ sheetId }: SheetDetailProps) {
       <ReportDamageDialog
         open={ui.damageOpen}
         onClose={() => dispatch({ type: 'CLOSE_DAMAGE' })}
+      />
+      <ReassignRemainingDialog
+        open={reassignOpen}
+        onClose={() => setReassignOpen(false)}
+        sheetId={sheetId}
+        sourceDate={data!.date}
       />
       <MoveCustomerDialog
         open={!!moveTargetIds}

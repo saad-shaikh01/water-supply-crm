@@ -892,9 +892,23 @@ export interface SheetCrewCashDistribution {
  * movedInLogs (toSheet = this sheet); `otherSheet` always refers to whichever
  * of the pair ISN'T this sheet, so the frontend never has to branch on which
  * list it came from to render "moved between X and Y". */
+/** Why a delivery was moved to another van's sheet (Van Breakdown / Reassign Remaining). */
+export type MoveReason =
+  | 'VAN_BREAKDOWN'
+  | 'DRIVER_UNAVAILABLE'
+  | 'OVERLOAD'
+  | 'STOCK_SHORTAGE'
+  | 'ROUTE_REBALANCE'
+  | 'OTHER';
+
 export interface DeliveryItemMoveLogEntry {
   id: string;
   itemId: string;
+  /** Absent/null on moves made before reasons existed. */
+  reason?: MoveReason | null;
+  note?: string | null;
+  /** Shared by every row written by one Reassign Remaining action. */
+  batchId?: string | null;
   customer: { id: string; name: string; customerCode: string };
   otherSheet: { id: string; date: string; van: { id: string; plateNumber: string } | null };
   movedBy: { id: string; name: string };

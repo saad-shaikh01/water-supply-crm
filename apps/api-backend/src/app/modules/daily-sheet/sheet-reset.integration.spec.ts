@@ -701,12 +701,6 @@ describeDb('Cancel & redo an open daily sheet (real Postgres)', () => {
           data: { vendorId: w.vendorId, dailySheetId: sheetId, employeeId: w.driver.id, distributedById: w.admin.userId, amount: 50, category: 'MEAL', date: new Date(TODAY), createdById: w.admin.userId },
         });
       }],
-      ['a vehicle check', 'vehicle check', async (w: World, sheetId: string) => {
-        const vehicle = await prisma.vehicle.create({ data: { vendorId: w.vendorId, plateNumber: `V-${randomUUID().slice(0, 6)}` } });
-        await prisma.vehicleDailyCheck.create({
-          data: { vendorId: w.vendorId, vanId: w.van.id, vehicleId: vehicle.id, dailySheetId: sheetId, checkType: 'START', odometerReading: 10, checklistResults: {}, recordedById: w.admin.userId },
-        });
-      }],
       ['a moved customer', 'moved', async (w: World, sheetId: string) => {
         const other = await generate(w, YESTERDAY);
         const [a] = await items(sheetId);
@@ -735,25 +729,29 @@ describeDb('Cancel & redo an open daily sheet (real Postgres)', () => {
       expect(await items(sheet.id)).toHaveLength(3);
     });
 
-    it('stays undeletable once a vehicle check exists, even after reset and trip removal — reset is the way back', async () => {
+    it('deletes a sheet that has vehicle checks and rolls the vehicle odometer back to its previous reading', async () => {
       const w = await world();
+      const prev = await generate(w, YESTERDAY);
       const sheet = await generate(w);
       const vehicle = await prisma.vehicle.create({ data: { vendorId: w.vendorId, plateNumber: `V-${randomUUID().slice(0, 6)}` } });
-      await prisma.vehicleDailyCheck.create({
-        data: { vendorId: w.vendorId, vanId: w.van.id, vehicleId: vehicle.id, dailySheetId: sheet.id, checkType: 'START', odometerReading: 10, checklistResults: {}, recordedById: w.admin.userId },
-      });
-      const trip = await startTrip(w, sheet.id);
-      await deliver(w, (await items(sheet.id))[0].id);
-      await reset.resetSheet(w.admin, sheet.id, 'redo');
-      await reset.deleteTrip(w.admin, sheet.id, trip.id, 'redo');
+      const check = (dailySheetId: string, odometerReading: number, recordedAt: Date) =>
+        prisma.vehicleDailyCheck.create({
+          data: { vendorId: w.vendorId, vanId: w.van.id, vehicleId: vehicle.id, dailySheetId, checkType: 'START', odometerReading, checklistResults: {}, recordedById: w.admin.userId, recordedAt },
+        });
+      await check(prev.id, 100, new Date(Date.now() - 86_400_000));
+      await check(sheet.id, 140, new Date());
+      await prisma.vehicleProfile.create({ data: { vendorId: w.vendorId, vehicleId: vehicle.id, currentOdometer: 140 } });
 
       const preview = await reset.getDeletePreview(w.vendorId, sheet.id);
-      expect(preview.canDelete).toBe(false);
-      expect(preview.blockers).toEqual([expect.stringContaining('use Reset Sheet instead')]);
-      await startTrip(w, sheet.id);
-      await deliver(w, (await items(sheet.id))[0].id);
-      await expectLedgerConsistent(w);
-      expect(await prisma.vehicleDailyCheck.count({ where: { dailySheetId: sheet.id } })).toBe(1);
+      expect(preview.canDelete).toBe(true);
+      expect(preview.vehicleCheckCount).toBe(1);
+      expect(preview.odometerRollbacks).toEqual([expect.objectContaining({ vehicleId: vehicle.id, from: 140, to: 100 })]);
+
+      await reset.deleteSheet(w.admin, sheet.id, 'created by mistake');
+      expect(await prisma.dailySheet.findUnique({ where: { id: sheet.id } })).toBeNull();
+      expect(await prisma.vehicleDailyCheck.count({ where: { dailySheetId: sheet.id } })).toBe(0);
+      expect((await prisma.vehicleProfile.findUnique({ where: { vehicleId: vehicle.id } }))?.currentOdometer).toBe(100);
+      expect(await prisma.vehicleDailyCheck.count({ where: { dailySheetId: prev.id } })).toBe(1);
     });
 
     it('deletes an untouched sheet even when a customer was deactivated and their stop cancelled', async () => {

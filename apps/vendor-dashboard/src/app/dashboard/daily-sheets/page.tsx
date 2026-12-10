@@ -2,18 +2,20 @@
 
 import { useState } from 'react';
 import { Button } from '@water-supply-crm/ui';
-import { FileSpreadsheet, Plus, Download } from 'lucide-react';
+import { FileSpreadsheet, Plus, Download, BarChart3 } from 'lucide-react';
 import { PageHeader } from '../../../components/shared/page-header';
 import { SheetList } from '../../../features/daily-sheets/components/sheet-list';
 import { SheetGenerate } from '../../../features/daily-sheets/components/sheet-generate';
 import { GlobalImportDialog } from '../../../features/daily-sheets/components/dialogs/global-import-dialog';
 import { ExportDialog } from '../../../features/daily-sheets/components/dialogs/export-dialog';
+import { ReassignReportDialog } from '../../../features/daily-sheets/components/dialogs/reassign-report-dialog';
 import { usePermissions } from '../../../features/authz/hooks/use-permissions';
 
 export default function DailySheetsPage() {
   const [generateOpen, setGenerateOpen] = useState(false);
   const [globalImportOpen, setGlobalImportOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [reassignReportOpen, setReassignReportOpen] = useState(false);
   const { can } = usePermissions();
 
   const canBulkImport = can('daily_sheets:bulk_import');
@@ -37,6 +39,14 @@ export default function DailySheetsPage() {
                 Global Import
               </Button>
             )}
+            <Button
+              variant="outline"
+              onClick={() => setReassignReportOpen(true)}
+              className="rounded-full px-4 sm:px-5 py-3 sm:py-6 h-auto transition-all hover:scale-105 active:scale-95 flex items-center gap-2 text-sm sm:text-base font-bold w-full sm:w-auto justify-center"
+            >
+              <BarChart3 className="h-4 w-4 sm:h-5 sm:w-5" />
+              Reassign Report
+            </Button>
             {canExport && (
               <Button
                 variant="outline"
@@ -67,6 +77,7 @@ export default function DailySheetsPage() {
         onOpenSheetGenerate={() => setGenerateOpen(true)}
       />
       <ExportDialog open={exportOpen} onClose={() => setExportOpen(false)} />
+      <ReassignReportDialog open={reassignReportOpen} onClose={() => setReassignReportOpen(false)} />
     </>
   );
 }

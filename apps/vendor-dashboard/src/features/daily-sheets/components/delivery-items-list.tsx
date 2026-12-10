@@ -24,6 +24,7 @@ import { DeliveryItemHistoryDialog } from './delivery-item-history-dialog';
 import { CustomerFlagIcons, flagRowStripeStyle } from '../../customers/components/customer-flag-badge';
 import { CustomerFlagsDialog } from '../../customers/components/customer-flags-dialog';
 import { useReceiptPrintStore } from '../../receipt-printing/lib/receipt-print.store';
+import { moveReasonLabel } from './move-reason';
 
 // 'moved_out' is not a status filter — its rows come from an entirely
 // separate source (sheet-detail.tsx's movedOutItems), passed in as
@@ -818,7 +819,7 @@ export function DeliveryItemsList({
                         )}
                         {movedInLog && (
                           <span
-                            title={`Moved in from Van ${movedInLog.otherSheet.van?.plateNumber ?? '—'} (${new Date(movedInLog.otherSheet.date).toLocaleDateString('en-PK', { day: 'numeric', month: 'short' })}) by ${movedInLog.movedBy.name}`}
+                            title={`Moved in from Van ${movedInLog.otherSheet.van?.plateNumber ?? '—'} (${new Date(movedInLog.otherSheet.date).toLocaleDateString('en-PK', { day: 'numeric', month: 'short' })}) by ${movedInLog.movedBy.name}${movedInLog.reason ? ` - ${moveReasonLabel(movedInLog.reason)}` : ''}`}
                             className="inline-flex items-center rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-bold text-purple-800 dark:bg-purple-900/30 dark:text-purple-400"
                           >
                             MOVED IN

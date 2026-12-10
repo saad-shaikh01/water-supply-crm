@@ -5,6 +5,7 @@ import type {
   SheetDeleteResult,
   SheetResetPreview,
   SheetResetSummary,
+  MoveReason,
 } from '@water-supply-crm/types';
 
 export interface PreviewRowResult {
@@ -165,6 +166,50 @@ export interface MoveDeliveryItemsData {
   destinationVanId: string;
   destinationDate: string;
   note?: string;
+  reason?: MoveReason;
+}
+
+export interface ReassignRemainingData {
+  destinationDate: string;
+  reason: MoveReason;
+  note?: string;
+  groups: { destinationVanId: string; itemIds: string[] }[];
+}
+
+export interface ReassignRemainingResponse {
+  batchId: string;
+  movedCount: number;
+  destinations: { vanId: string; sheetId: string; createdNewSheet: boolean; count: number }[];
+}
+
+export interface ReassignPreviewItem {
+  id: string;
+  sequence: number;
+  status: string;
+  customer: { id: string; name: string; customerCode: string; address?: string | null };
+  product: { id: string; name: string };
+}
+
+export interface ReassignPreviewVan extends DestinationOption {
+  isSource: boolean;
+  totalStops: number;
+  pendingStops: number;
+}
+
+export interface ReassignPreview {
+  sheet: { id: string; date: string; isClosed: boolean; kind: string; van: { id: string; plateNumber: string } };
+  items: ReassignPreviewItem[];
+  notMovableCount: number;
+  vans: ReassignPreviewVan[];
+}
+
+export interface ReassignReport {
+  dateFrom: string;
+  dateTo: string;
+  totalMoved: number;
+  reassignBatches: number;
+  byReason: Record<string, number>;
+  byVan: { vanId: string; plateNumber: string; total: number; byReason: Record<string, number> }[];
 }
 
 export interface MoveDeliveryItemsResponse {
@@ -267,6 +312,12 @@ export const dailySheetsApi = {
     apiClient.post(`/daily-sheets/${id}/confirm-crew`, body ?? {}),
   moveDeliveryItems: (data: MoveDeliveryItemsData) =>
     apiClient.patch<MoveDeliveryItemsResponse>('/daily-sheets/items/move', data).then((r) => r.data),
+  getReassignPreview: (sheetId: string, date?: string) =>
+    apiClient.get<ReassignPreview>(`/daily-sheets/${sheetId}/reassign-preview`, { params: date ? { date } : {} }).then((r) => r.data),
+  reassignRemaining: (sheetId: string, data: ReassignRemainingData) =>
+    apiClient.post<ReassignRemainingResponse>(`/daily-sheets/${sheetId}/reassign-remaining`, data).then((r) => r.data),
+  getReassignReport: (dateFrom: string, dateTo: string) =>
+    apiClient.get<ReassignReport>('/daily-sheets/reassign-report', { params: { dateFrom, dateTo } }).then((r) => r.data),
   getDestinationOptions: (date: string) =>
     apiClient.get<DestinationOption[]>('/daily-sheets/destination-options', { params: { date } }).then((r) => r.data),
   exportPdf: (id: string) =>

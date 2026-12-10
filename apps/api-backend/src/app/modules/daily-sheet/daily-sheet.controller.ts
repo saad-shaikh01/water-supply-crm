@@ -44,6 +44,7 @@ import { AddAdhocItemDto } from './dto/add-adhoc-item.dto';
 import { AddCorrectionItemDto } from './dto/add-correction-item.dto';
 import { RecordWalkInDeliveryDto } from './dto/record-walk-in-delivery.dto';
 import { MoveDeliveryItemsDto } from './dto/move-delivery-items.dto';
+import { ReassignRemainingDto, ReassignPreviewQueryDto, ReassignReportQueryDto } from './dto/reassign-remaining.dto';
 import { VoidDeliveryDto } from './dto/void-delivery.dto';
 import { CorrectDeliveryDto } from './dto/correct-delivery.dto';
 import { BulkRepriceDeliveriesDto } from './dto/bulk-reprice-deliveries.dto';
@@ -138,6 +139,17 @@ export class DailySheetController {
       driverId,
       date,
     );
+  }
+
+  /**
+   * GET /daily-sheets/reassign-report?dateFrom&dateTo
+   * Reason-tagged moves grouped by reason and by the van they left. Static
+   * path - declared before /:id.
+   */
+  @Get('reassign-report')
+  @RequirePermissions('daily_sheets:view')
+  getReassignReport(@CurrentUser() user: AuthUser, @Query() query: ReassignReportQueryDto) {
+    return this.dailySheetService.getReassignReport(user.vendorId, query.dateFrom, query.dateTo);
   }
 
   /**
@@ -688,6 +700,37 @@ export class DailySheetController {
   @Throttle({ short: { ttl: 1000, limit: 3 }, medium: { ttl: 60000, limit: 10 } })
   rejectClose(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: RejectCloseDto) {
     return this.dailySheetService.rejectClose(user.vendorId, id, user.userId, dto);
+  }
+
+  /**
+   * GET /daily-sheets/:id/reassign-preview?date=
+   * Movable stops (route order) + per-van options/load for the Van Breakdown
+   * / Reassign Remaining dialog.
+   */
+  @Get(':id/reassign-preview')
+  @RequirePermissions('daily_sheets:move_customer')
+  getReassignPreview(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Query() query: ReassignPreviewQueryDto,
+  ) {
+    return this.dailySheetService.getReassignPreview(user.vendorId, id, query.date);
+  }
+
+  /**
+   * POST /daily-sheets/:id/reassign-remaining
+   * Van Breakdown / Reassign Remaining - moves this sheet's open stops to one
+   * or more other vans (all-or-nothing) with a mandatory reason.
+   */
+  @Post(':id/reassign-remaining')
+  @RequirePermissions('daily_sheets:move_customer')
+  @Throttle({ short: { ttl: 1000, limit: 2 }, medium: { ttl: 60000, limit: 10 } })
+  reassignRemaining(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: ReassignRemainingDto,
+  ) {
+    return this.dailySheetService.reassignRemaining(user, id, dto);
   }
 
   @Patch(':id/swap-assignment')

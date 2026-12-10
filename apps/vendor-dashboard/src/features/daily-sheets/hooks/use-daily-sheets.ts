@@ -11,6 +11,10 @@ import {
   type GlobalImportGroupDto,
   type ExportPreviewResponse,
   type ExportType,
+  type ReassignRemainingData,
+  type ReassignRemainingResponse,
+  type ReassignPreview,
+  type ReassignReport,
   type MoveDeliveryItemsData,
   type MoveDeliveryItemsResponse,
   type DestinationOption,
@@ -452,6 +456,42 @@ export const useMoveDeliveryItems = (sheetId: string) => {
       toast.success(`${who} moved${result.createdNewSheet ? ' — new sheet created' : ''}`);
     },
     onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Failed to move customer'),
+  });
+};
+
+export const useReassignPreview = (sheetId: string, date: string, enabled = true) => {
+  return useQuery({
+    queryKey: ['daily-sheets', 'reassign-preview', sheetId, date],
+    queryFn: (): Promise<ReassignPreview> => dailySheetsApi.getReassignPreview(sheetId, date || undefined),
+    enabled: enabled && !!sheetId,
+  });
+};
+
+export const useReassignRemaining = (sheetId: string) => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (data: ReassignRemainingData): Promise<ReassignRemainingResponse> =>
+      dailySheetsApi.reassignRemaining(sheetId, data),
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.sheets.one(sheetId) });
+      for (const d of result.destinations) {
+        queryClient.invalidateQueries({ queryKey: queryKeys.sheets.one(d.sheetId) });
+      }
+      queryClient.invalidateQueries({ queryKey: ['sheets'] });
+      queryClient.invalidateQueries({ queryKey: ['daily-sheets', 'reassign-report'] });
+      toast.success(
+        `${result.movedCount} customer${result.movedCount === 1 ? '' : 's'} reassigned to ${result.destinations.length} van${result.destinations.length === 1 ? '' : 's'}`,
+      );
+    },
+    onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Failed to reassign remaining customers'),
+  });
+};
+
+export const useReassignReport = (dateFrom: string, dateTo: string, enabled = true) => {
+  return useQuery({
+    queryKey: ['daily-sheets', 'reassign-report', dateFrom, dateTo],
+    queryFn: (): Promise<ReassignReport> => dailySheetsApi.getReassignReport(dateFrom, dateTo),
+    enabled: enabled && !!dateFrom && !!dateTo,
   });
 };
 

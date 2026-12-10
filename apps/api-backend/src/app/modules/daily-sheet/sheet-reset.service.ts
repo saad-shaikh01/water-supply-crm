@@ -494,7 +494,11 @@ export class SheetResetService {
       await this.lockItems(tx, sheetId);
       await this.lockSheet(tx, sheetId);
 
-      const { sheet, items, orderIds, carriedIds, preview } = await this.evaluateDelete(tx, vendorId, sheetId);
+      const { sheet, items, orderIds, carriedIds, preview, odometerRollbacks } = await this.evaluateDelete(
+        tx,
+        vendorId,
+        sheetId,
+      );
       if (!preview.canDelete) {
         throw this.blocked('SHEET_DELETE_BLOCKED', preview.blockers);
       }
@@ -531,6 +535,18 @@ export class SheetResetService {
       });
 
       const crew = await tx.dailySheetCrew.findMany({ where: { dailySheetId: sheetId } });
+      // Keep the readings in the audit snapshot, then drop them and re-sync each
+      // vehicle's cached odometer to what is left.
+      const vehicleChecks = await tx.vehicleDailyCheck.findMany({ where: { dailySheetId: sheetId } });
+      await tx.vehicleDailyCheck.deleteMany({ where: { dailySheetId: sheetId } });
+      for (const r of odometerRollbacks) {
+        if (r.to !== r.from) {
+          await tx.vehicleProfile.updateMany({
+            where: { vehicleId: r.vehicleId, vendorId },
+            data: { currentOdometer: r.to },
+          });
+        }
+      }
       await tx.dailySheetItem.deleteMany({ where: { dailySheetId: sheetId } });
       await tx.dailySheetCrew.deleteMany({ where: { dailySheetId: sheetId } });
       await tx.dailySheet.delete({ where: { id: sheetId } });
@@ -546,7 +562,7 @@ export class SheetResetService {
           changes: toJson({
             before: { date: sheet.date, vanId: sheet.vanId, driverId: sheet.driverId, stops: items.length },
             after: { reason },
-            snapshot: { sheet, items, crew },
+            snapshot: { sheet, items, crew, vehicleChecks, odometerRollbacks },
           }),
         },
       });
@@ -564,6 +580,37 @@ export class SheetResetService {
 
     await this.invalidate(vendorId, done.date, [], false);
     return done.result;
+  }
+
+  /**
+   * What each vehicle's cached odometer becomes once this sheet's checks are gone:
+   * the highest of its latest remaining check and its latest service record
+   * (maintenance also raises the cache), never above the current value.
+   */
+  private async computeOdometerRollbacks(db: Db, vendorId: string, sheetId: string, vehicleIds: string[]) {
+    const out: { vehicleId: string; from: number; to: number }[] = [];
+    for (const vehicleId of vehicleIds) {
+      const [profile, lastCheck, lastService] = await Promise.all([
+        db.vehicleProfile.findUnique({ where: { vehicleId }, select: { currentOdometer: true } }),
+        db.vehicleDailyCheck.findFirst({
+          where: { vendorId, vehicleId, dailySheetId: { not: sheetId } },
+          orderBy: { recordedAt: 'desc' },
+          select: { odometerReading: true },
+        }),
+        db.vehicleServiceRecord.findFirst({
+          where: { vendorId, vehicleId },
+          orderBy: { performedAtOdometer: 'desc' },
+          select: { performedAtOdometer: true },
+        }),
+      ]);
+      if (!profile) continue;
+      const to = Math.min(
+        profile.currentOdometer,
+        Math.max(lastCheck?.odometerReading ?? 0, lastService?.performedAtOdometer ?? 0),
+      );
+      out.push({ vehicleId, from: profile.currentOdometer, to });
+    }
+    return out;
   }
 
   private async evaluateDelete(db: Db, vendorId: string, sheetId: string) {
@@ -599,7 +646,10 @@ export class SheetResetService {
       db.fuelLog.count({ where: onSheet }),
       db.crewCashDistribution.count({ where: onSheet }),
       db.sheetAdvance.count({ where: onSheet }),
-      db.vehicleDailyCheck.count({ where: onSheet }),
+      db.vehicleDailyCheck.findMany({
+        where: onSheet,
+        select: { vehicleId: true, vehicle: { select: { plateNumber: true } } },
+      }),
       db.vanCashHandover.count({ where: onSheet }),
       db.sheetDiscrepancyCase.count({ where: onSheet }),
       db.customerDepositEntry.count({ where: onItems }),
@@ -642,13 +692,8 @@ export class SheetResetService {
     block(fuelLogs, 'The sheet has fuel logs');
     block(crewCash, 'The sheet has crew cash entries — delete them first');
     block(advances, 'The sheet has salary advance records (including deleted ones, which are kept for payroll history)');
-    // Odometer readings belong to the vehicle's history and have no delete path;
-    // every sheet that ever ran a trip carries one.
-    if (vehicleChecks > 0) {
-      blockers.push(
-        'A vehicle check (odometer reading) is recorded and cannot be removed, so this sheet cannot be deleted — use Reset Sheet instead.',
-      );
-    }
+    // Vehicle checks (odometer readings) no longer block: they are removed with the
+    // sheet and the vehicle's cached odometer is rolled back (see odometerImpact).
     block(handovers, 'The sheet has Cash Ledger entries');
     block(cases, 'The sheet has discrepancy cases');
     block(deposits, 'Customer deposits are recorded on this sheet');
@@ -699,15 +744,23 @@ export class SheetResetService {
         ).map((i) => i.id)
       : [];
 
+    const vehicleIds = [...new Set(vehicleChecks.map((c) => c.vehicleId).filter((id): id is string => !!id))];
+    const odometerRollbacks = await this.computeOdometerRollbacks(db, vendorId, sheetId, vehicleIds);
+    const plates = new Map(vehicleChecks.map((c) => [c.vehicleId, c.vehicle?.plateNumber ?? '']));
+
     const preview: SheetDeletePreview = {
       canDelete: blockers.length === 0,
       blockers,
       stopCount: items.length,
       ordersToRequeue: orderIds.length,
       carriedStopsToRestore: carriedIds.length,
+      vehicleCheckCount: vehicleChecks.length,
+      odometerRollbacks: odometerRollbacks
+        .filter((r) => r.to < r.from)
+        .map((r) => ({ vehicleId: r.vehicleId, plateNumber: plates.get(r.vehicleId) ?? '', from: r.from, to: r.to })),
     };
 
-    return { sheet, items, orderIds, carriedIds, preview };
+    return { sheet, items, orderIds, carriedIds, preview, odometerRollbacks };
   }
 
   // ── Trips ─────────────────────────────────────────────────────────────

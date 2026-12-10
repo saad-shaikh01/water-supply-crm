@@ -38,6 +38,10 @@ export interface SheetDeletePreview {
   ordersToRequeue: number;
   /** Rescheduled stops handed back to the earlier sheet they came from. */
   carriedStopsToRestore: number;
+  /** Odometer readings (vehicle checks) that are removed together with the sheet. */
+  vehicleCheckCount: number;
+  /** Vehicles whose current odometer goes back because their latest reading is removed. */
+  odometerRollbacks: { vehicleId: string; plateNumber: string; from: number; to: number }[];
 }
 
 export interface SheetDeleteResult {

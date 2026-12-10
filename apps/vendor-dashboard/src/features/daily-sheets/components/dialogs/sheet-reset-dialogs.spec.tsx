@@ -135,7 +135,7 @@ describe('ResetSheetDialog', () => {
 describe('DeleteSheetDialog', () => {
   it('explains what is handed back, deletes with the reason and reports it', async () => {
     api.getDeletePreview.mockResolvedValue({
-      canDelete: true, blockers: [], stopCount: 12, ordersToRequeue: 2, carriedStopsToRestore: 1,
+      canDelete: true, blockers: [], stopCount: 12, ordersToRequeue: 2, carriedStopsToRestore: 1, vehicleCheckCount: 0, odometerRollbacks: [],
     });
     api.deleteSheet.mockResolvedValue({ deleted: true });
     const onDeleted = jest.fn();
@@ -154,7 +154,7 @@ describe('DeleteSheetDialog', () => {
   it('shows why it cannot be deleted', async () => {
     api.getDeletePreview.mockResolvedValue({
       canDelete: false, blockers: ['The sheet has trips — delete them first (1).'],
-      stopCount: 12, ordersToRequeue: 0, carriedStopsToRestore: 0,
+      stopCount: 12, ordersToRequeue: 0, carriedStopsToRestore: 0, vehicleCheckCount: 0, odometerRollbacks: [],
     });
     wrap(<DeleteSheetDialog open onClose={jest.fn()} sheetId="sheet-1" onDeleted={jest.fn()} />);
 

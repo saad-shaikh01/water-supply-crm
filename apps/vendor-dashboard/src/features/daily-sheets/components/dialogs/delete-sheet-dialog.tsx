@@ -47,6 +47,18 @@ export function DeleteSheetDialog({ open, onClose, sheetId, onDeleted }: DeleteS
           {preview.carriedStopsToRestore > 0 && (
             <p>{preview.carriedStopsToRestore} rescheduled stop(s) are returned to their earlier sheet.</p>
           )}
+          {preview.vehicleCheckCount > 0 && (
+            <p>
+              {preview.vehicleCheckCount} vehicle check{preview.vehicleCheckCount === 1 ? '' : 's'} (odometer reading)
+              will be deleted with the sheet.
+            </p>
+          )}
+          {preview.odometerRollbacks.map((r) => (
+            <p key={r.vehicleId}>
+              {r.plateNumber || 'Vehicle'} odometer goes back from {r.from.toLocaleString()} km to {r.to.toLocaleString()}{' '}
+              km.
+            </p>
+          ))}
         </WarningBox>
       )}
     </SheetActionDialog>

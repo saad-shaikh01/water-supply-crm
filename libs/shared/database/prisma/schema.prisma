@@ -76,6 +76,18 @@ enum DailySheetKind {
   WALK_IN
 }
 
+// Why a delivery was moved to another van's sheet (Van Breakdown / Reassign
+// Remaining â€” docs/features/van-breakdown-reassign.md). Nullable on the log, so
+// historical moves simply carry no reason.
+enum MoveReason {
+  VAN_BREAKDOWN
+  DRIVER_UNAVAILABLE
+  OVERLOAD
+  STOCK_SHORTAGE
+  ROUTE_REBALANCE
+  OTHER
+}
+
 // The channel a walk-in delivery came through. Set only on items recorded via
 // the walk-in flow; null on every route-pipeline item.
 enum DeliveryChannel {
@@ -1422,10 +1434,18 @@ model DeliveryItemMoveLog {
   movedBy   User     @relation(fields: [movedById], references: [id])
   movedAt   DateTime @default(now())
 
+  // Van Breakdown / Reassign Remaining â€” all nullable (additive). `batchId`
+  // groups every row written by one reassign action (one id per request).
+  reason  MoveReason?
+  note    String?
+  batchId String?
+
   @@index([fromSheetId])
   @@index([toSheetId])
   @@index([itemId])
   @@index([vendorId, movedAt])
+  @@index([batchId])
+  @@index([vendorId, reason, movedAt])
 }
 
 model DeliveryIssue {
