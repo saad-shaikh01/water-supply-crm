@@ -1,10 +1,11 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { CrewCashDistributionService } from './crew-cash-distribution.service';
 import { CreateCrewCashDistributionDto } from './dto/create-crew-cash-distribution.dto';
 import { UpdateCrewCashDistributionDto } from './dto/update-crew-cash-distribution.dto';
 import { ApproveCrewCashDistributionDto } from './dto/approve-crew-cash-distribution.dto';
 import { RemoveCrewCashDistributionDto } from './dto/remove-crew-cash-distribution.dto';
 import { CorrectCrewCashDistributionDto } from './dto/correct-crew-cash-distribution.dto';
+import { CrewCashDailyLimitQueryDto } from './dto/crew-cash-daily-limit-query.dto';
 import { AuthenticatedOnly } from '../../common/decorators/authz-markers.decorator';
 import { RequirePermissions, RequireAnyPermission } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -81,6 +82,17 @@ export class CrewCashDistributionController {
   @AuthenticatedOnly()
   listForSheet(@CurrentUser() user: AuthUser, @Param('dailySheetId') dailySheetId: string) {
     return this.crewCash.listForSheet(user, dailySheetId);
+  }
+
+  /**
+   * GET /crew-cash/daily-limit — the vendor's per-employee daily cap and what is already recorded for
+   * that employee/day, so every crew-cash form can warn before submit. Any authenticated user (the
+   * server still enforces the cap on write); returns only the vendor's own numbers.
+   */
+  @Get('crew-cash/daily-limit')
+  @AuthenticatedOnly()
+  dailyLimit(@CurrentUser() user: AuthUser, @Query() query: CrewCashDailyLimitQueryDto) {
+    return this.crewCash.getDailyLimitStatus(user, query);
   }
 
   /** GET /crew-cash/employee/:employeeId — one employee's full history. */

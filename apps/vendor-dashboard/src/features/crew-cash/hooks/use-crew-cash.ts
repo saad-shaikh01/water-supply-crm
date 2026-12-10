@@ -8,6 +8,8 @@ import {
   type CorrectCrewCashData,
   type CreateStandaloneCrewCashData,
   type UpdateStandaloneCrewCashData,
+  type CrewCashDailyLimitParams,
+  type CrewCashDailyLimitStatus,
 } from '../api/crew-cash.api';
 import { queryKeys } from '../../../lib/query-keys';
 
@@ -19,11 +21,26 @@ export const useCrewCashForSheet = (sheetId: string) => {
   });
 };
 
+/**
+ * The vendor's daily per-employee crew-cash cap + what this employee already has recorded that day, so a
+ * form can warn BEFORE submit (the server enforces it regardless). Idle until an employee is chosen.
+ */
+export const useCrewCashDailyLimit = (params: Partial<CrewCashDailyLimitParams>, enabled = true) => {
+  return useQuery({
+    queryKey: queryKeys.crewCash.dailyLimit(params),
+    queryFn: (): Promise<CrewCashDailyLimitStatus> =>
+      crewCashApi.getDailyLimit(params as CrewCashDailyLimitParams).then((r) => r.data),
+    enabled: enabled && !!params.employeeId,
+    staleTime: 0,
+  });
+};
+
 export const useCreateCrewCash = (sheetId: string) => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (data: CreateCrewCashData) => crewCashApi.create(sheetId, data),
     onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.crewCash.dailyLimitAll() });
       queryClient.invalidateQueries({ queryKey: queryKeys.crewCash.forSheet(sheetId) });
       // Sheet totals / handover figures / post-close divergence banner all derive from the detail query.
       queryClient.invalidateQueries({ queryKey: queryKeys.sheets.one(sheetId) });
@@ -45,6 +62,7 @@ export const useUpdateCrewCash = (sheetId: string) => {
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateCrewCashData }) => crewCashApi.update(id, data),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.crewCash.dailyLimitAll() });
       queryClient.invalidateQueries({ queryKey: queryKeys.crewCash.forSheet(sheetId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.sheets.one(sheetId) });
       toast.success('Crew cash entry updated');
@@ -65,6 +83,7 @@ export const useCorrectCrewCash = (sheetId: string) => {
     mutationFn: ({ id, data }: { id: string; data: CorrectCrewCashData }) =>
       crewCashApi.correct(id, data),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.crewCash.dailyLimitAll() });
       queryClient.invalidateQueries({ queryKey: queryKeys.crewCash.forSheet(sheetId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.sheets.one(sheetId) });
       toast.success('Crew cash correction applied');
@@ -78,6 +97,7 @@ export const useDeleteCrewCash = (sheetId: string) => {
   return useMutation({
     mutationFn: ({ id, reason }: { id: string; reason?: string }) => crewCashApi.remove(id, reason),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.crewCash.dailyLimitAll() });
       queryClient.invalidateQueries({ queryKey: queryKeys.crewCash.forSheet(sheetId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.sheets.one(sheetId) });
       toast.success('Crew cash entry deleted');
@@ -98,6 +118,7 @@ export const useCreateStandaloneCrewCash = () => {
   return useMutation({
     mutationFn: (data: CreateStandaloneCrewCashData) => crewCashApi.createStandalone(data),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.crewCash.dailyLimitAll() });
       queryClient.invalidateQueries({ queryKey: ['van-cash-ledger'] });
       toast.success('Crew cash recorded');
     },
@@ -110,6 +131,7 @@ export const useVoidStandaloneCrewCash = () => {
   return useMutation({
     mutationFn: ({ id, reason }: { id: string; reason: string }) => crewCashApi.voidStandalone(id, reason),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.crewCash.dailyLimitAll() });
       queryClient.invalidateQueries({ queryKey: ['van-cash-ledger'] });
       toast.success('Crew cash entry voided');
     },
@@ -125,6 +147,7 @@ export const useUpdateStandaloneCrewCash = () => {
     mutationFn: ({ id, data }: { id: string; data: UpdateStandaloneCrewCashData }) =>
       crewCashApi.updateStandalone(id, data),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.crewCash.dailyLimitAll() });
       queryClient.invalidateQueries({ queryKey: ['van-cash-ledger'] });
       toast.success('Crew cash entry updated');
     },

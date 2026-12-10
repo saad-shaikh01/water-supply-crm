@@ -30,6 +30,7 @@ export class PayrollVendorConfigService {
       cashWindowCategories: row?.cashWindowCategories ?? [],
       autoLockEnabled: row?.autoLockEnabled ?? false,
       maxDeductionPercent: row?.maxDeductionPercent ?? null,
+      crewCashDailyLimit: row?.crewCashDailyLimit ?? null,
     };
   }
 
@@ -41,6 +42,7 @@ export class PayrollVendorConfigService {
       ...(dto.autoLockEnabled !== undefined ? { autoLockEnabled: dto.autoLockEnabled } : {}),
       // undefined = leave as is; null = turn the ceiling off.
       ...(dto.maxDeductionPercent !== undefined ? { maxDeductionPercent: dto.maxDeductionPercent } : {}),
+      ...(dto.crewCashDailyLimit !== undefined ? { crewCashDailyLimit: dto.crewCashDailyLimit } : {}),
       updatedById: user.userId,
     };
 
@@ -66,6 +68,7 @@ export class PayrollVendorConfigService {
       cashWindowCategories: row.cashWindowCategories,
       autoLockEnabled: row.autoLockEnabled,
       maxDeductionPercent: row.maxDeductionPercent ?? null,
+      crewCashDailyLimit: row.crewCashDailyLimit ?? null,
     };
   }
 }

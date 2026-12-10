@@ -215,6 +215,8 @@ function makeService(
     dailySheetCrew: { findUnique: jest.fn().mockResolvedValue(isCrew ? { id: 'crew-row-1' } : null) },
     user: { findFirst: jest.fn().mockResolvedValue(employeeExists ? { id: EMPLOYEE_ID } : null) },
     crewCashDistribution: { findMany: jest.fn().mockResolvedValue([]) },
+    // Daily crew cash cap (off by default = no limit configured).
+    payrollVendorConfig: { findUnique: jest.fn().mockResolvedValue(null) },
     // Trip feature: create() looks up the sheet's active trip (outside the
     // tx) to stamp dailySheetLoadId — no active trip by default in these tests.
     dailySheetLoad: { findFirst: jest.fn().mockResolvedValue(activeTrip) },
@@ -241,6 +243,28 @@ function makeService(
 
 describe('CrewCashDistributionService', () => {
   const createDto = { employeeId: EMPLOYEE_ID, category: CrewCashCategory.TEA, amount: 50 };
+
+  describe('create() — daily crew cash limit', () => {
+    it('rejects a sheet entry that would push the employee past the day limit (sheet + standalone counted)', async () => {
+      const { svc, prisma, tx } = makeService();
+      prisma.payrollVendorConfig.findUnique.mockResolvedValue({ crewCashDailyLimit: 350 });
+      (prisma as any).crewCashDistribution.aggregate = jest.fn().mockResolvedValue({ _sum: { amount: 200 } });
+      (prisma as any).standaloneCrewCashExpense = { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 100 } }) };
+
+      await expect(svc.create(salesmanUser, SHEET_ID, { ...createDto, amount: 60 })).rejects.toThrow(/at most Rs 50 more/);
+      expect(tx.crewCashDistribution.create).not.toHaveBeenCalled();
+    });
+
+    it('allows an entry that lands exactly on the limit', async () => {
+      const { svc, prisma, tx } = makeService();
+      prisma.payrollVendorConfig.findUnique.mockResolvedValue({ crewCashDailyLimit: 350 });
+      (prisma as any).crewCashDistribution.aggregate = jest.fn().mockResolvedValue({ _sum: { amount: 300 } });
+      (prisma as any).standaloneCrewCashExpense = { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }) };
+
+      await svc.create(salesmanUser, SHEET_ID, { ...createDto, amount: 50 });
+      expect(tx.crewCashDistribution.create).toHaveBeenCalled();
+    });
+  });
 
   describe('create()', () => {
     it('creates an entry for a confirmed crew member', async () => {

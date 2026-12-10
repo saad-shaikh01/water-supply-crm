@@ -50,4 +50,14 @@ export class UpdatePayrollVendorConfigDto {
   @Min(1)
   @Max(100)
   maxDeductionPercent?: number | null;
+
+  /**
+   * Optional cap on crew cash per employee per calendar day, in whole rupees (all categories, sheet-linked
+   * and standalone combined). Omit to leave as is; `null` turns the limit OFF (the default).
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(10000000)
+  crewCashDailyLimit?: number | null;
 }

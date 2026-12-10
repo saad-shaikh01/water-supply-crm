@@ -25,12 +25,19 @@ export interface PayrollVendorConfigData {
   autoLockEnabled: boolean;
   /** Max share of base salary one period may deduct (1-100); null = no ceiling (the default). */
   maxDeductionPercent: number | null;
+  /** Max crew cash per employee per day, whole rupees (all categories, sheet + no-sheet combined); null = no limit. */
+  crewCashDailyLimit: number | null;
 }
 
-export type UpdatePayrollVendorConfigData = Omit<PayrollVendorConfigData, 'autoLockEnabled' | 'maxDeductionPercent'> & {
+export type UpdatePayrollVendorConfigData = Omit<
+  PayrollVendorConfigData,
+  'autoLockEnabled' | 'maxDeductionPercent' | 'crewCashDailyLimit'
+> & {
   autoLockEnabled?: boolean;
   /** Omit to leave the current setting alone; null turns the ceiling off. */
   maxDeductionPercent?: number | null;
+  /** Omit to leave the current setting alone; null turns the limit off. */
+  crewCashDailyLimit?: number | null;
 };
 
 /** A CSV ready to hand to `saveBlob`. */

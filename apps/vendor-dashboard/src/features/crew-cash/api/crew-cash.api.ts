@@ -61,7 +61,28 @@ export interface CorrectCrewCashData {
   reason: string;
 }
 
+/** The vendor's per-employee daily crew-cash cap and what is already recorded for that employee/day. */
+export interface CrewCashDailyLimitStatus {
+  /** Whole rupees; null = no limit configured. */
+  limit: number | null;
+  recorded: number;
+  /** null when there is no limit. */
+  remaining: number | null;
+}
+
+export interface CrewCashDailyLimitParams {
+  employeeId: string;
+  /** Sheet-linked entry: the sheet's date decides the day. */
+  dailySheetId?: string;
+  /** Sheet-less entry: YYYY-MM-DD (defaults to today on the server). */
+  date?: string;
+  /** Editing: this row's current amount is left out of the day's total. */
+  excludeEntryId?: string;
+}
+
 export const crewCashApi = {
+  getDailyLimit: (params: CrewCashDailyLimitParams) =>
+    apiClient.get<CrewCashDailyLimitStatus>('/crew-cash/daily-limit', { params }),
   getForSheet: (dailySheetId: string) =>
     apiClient.get<CrewCashEntry[]>(`/daily-sheets/${dailySheetId}/crew-cash`),
   create: (dailySheetId: string, data: CreateCrewCashData) =>

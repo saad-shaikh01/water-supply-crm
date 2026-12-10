@@ -8,7 +8,8 @@ import {
 } from '@water-supply-crm/ui';
 import { AlertTriangle, Pencil, Loader2 } from 'lucide-react';
 import type { CrewCashCategory, CrewCashEntry } from '@water-supply-crm/types';
-import { useCorrectCrewCash } from '../../../crew-cash/hooks/use-crew-cash';
+import { useCorrectCrewCash, useCrewCashDailyLimit } from '../../../crew-cash/hooks/use-crew-cash';
+import { CrewCashLimitHint, exceedsCrewCashLimit } from '../../../crew-cash/components/crew-cash-limit-hint';
 import { CREW_CASH_CATEGORY_CONFIG, CREW_CASH_CATEGORIES } from '../../../crew-cash/constants';
 import type { CrewCashEmployeeOption } from '../../../crew-cash/components/crew-cash-form';
 import { EmployeeSelect } from '../../../crew-cash/components/employee-select';
@@ -61,7 +62,16 @@ export function EditClosedCrewCashDialog({
   const employeeChanged = !!entry && !!employeeId && employeeId !== entry.employeeId;
   const somethingChanged = amountChanged || categoryChanged || employeeChanged;
 
-  const isValid = !!entry && reasonValid && amountValid && somethingChanged;
+  // Daily per-employee cap (off unless configured). Checked only when the amount rises or the entry moves to
+  // another employee — lowering stays possible, like the server.
+  const { data: limitStatus } = useCrewCashDailyLimit(
+    { employeeId: employeeId || entry?.employeeId || '', dailySheetId: sheetId, excludeEntryId: entry?.id },
+    open && !!entry,
+  );
+  const checkedAmount = employeeChanged || (amountValid && !!entry && amountNum > entry.amount) ? (amountValid ? amountNum : undefined) : undefined;
+  const overLimit = exceedsCrewCashLimit(limitStatus, checkedAmount);
+
+  const isValid = !!entry && reasonValid && amountValid && somethingChanged && !overLimit;
 
   const handleSubmit = () => {
     if (!isValid || !entry) return;
@@ -111,6 +121,7 @@ export function EditClosedCrewCashDialog({
                 onChange={(e) => setAmount(e.target.value)}
                 className="w-full h-10 rounded-xl bg-background/50 border border-border/50 text-sm text-foreground dark:text-white px-3 outline-none focus:ring-2 focus:ring-primary/30"
               />
+              <CrewCashLimitHint status={limitStatus} amount={checkedAmount} />
             </div>
             <div className="space-y-1.5">
               <Label className="font-bold text-[11px] uppercase tracking-widest text-muted-foreground">Category</Label>

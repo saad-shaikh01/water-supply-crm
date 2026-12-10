@@ -10,7 +10,8 @@ import type { CrewCashCategory } from '@water-supply-crm/types';
 import { pktToday } from '../../../lib/date-pkt';
 import { useEligibleEmployees } from '../../payroll/hooks/use-eligible-employees';
 import { CREW_CASH_CATEGORIES, CREW_CASH_CATEGORY_CONFIG, selectableCrewCashCategories } from '../../crew-cash/constants';
-import { useUpdateStandaloneCrewCash } from '../../crew-cash/hooks/use-crew-cash';
+import { useUpdateStandaloneCrewCash, useCrewCashDailyLimit } from '../../crew-cash/hooks/use-crew-cash';
+import { CrewCashLimitHint, exceedsCrewCashLimit } from '../../crew-cash/components/crew-cash-limit-hint';
 import type { UpdateStandaloneCrewCashData } from '../../crew-cash/api/crew-cash.api';
 import type { CashLedgerRow } from '../api/van-cash-ledger.api';
 import { fmtDate, money, pktDayKey } from '../format';
@@ -60,6 +61,14 @@ export function EditStandaloneCrewCashDialog({
       setReason('');
     }
   }, [open, row]);
+
+  // Daily per-employee cap for the (possibly changed) employee/day — checked only when the amount rises or the
+  // entry moves to another employee/day, exactly like the server (lowering is always allowed).
+  const limitEmployeeId = employeeId || row?.employeeId || '';
+  const { data: limitStatus } = useCrewCashDailyLimit(
+    { employeeId: limitEmployeeId, date: date || undefined, excludeEntryId: row?.sourceRecordId ?? undefined },
+    open && !!row?.canEdit,
+  );
 
   if (!row) return null;
 
@@ -127,10 +136,13 @@ export function EditStandaloneCrewCashDialog({
   const dateChanged = dateValid && date !== origDate;
   const notesChanged = trimmedNotes !== origNotes;
 
+  const checkedAmount = employeeChanged || dateChanged || (amountValid && parsedAmount > origAmount) ? (amountValid ? parsedAmount : undefined) : undefined;
+  const overLimit = exceedsCrewCashLimit(limitStatus, checkedAmount);
+
   const anyChanged = employeeChanged || categoryChanged || amountChanged || dateChanged || notesChanged;
   const reasonValid = reason.trim().length >= MIN_REASON;
   const formValid = !!employeeId && !!category && amountValid && dateValid;
-  const canSubmit = formValid && anyChanged && reasonValid && !updateCrewCash.isPending;
+  const canSubmit = formValid && anyChanged && reasonValid && !overLimit && !updateCrewCash.isPending;
 
   const employeeName = (id: string): string => {
     if (!id) return '—';
@@ -226,6 +238,7 @@ export function EditStandaloneCrewCashDialog({
               }
               className="h-12 rounded-xl text-xl font-black font-mono"
             />
+            <CrewCashLimitHint status={limitStatus} amount={checkedAmount} />
           </div>
 
           <div className="space-y-2">

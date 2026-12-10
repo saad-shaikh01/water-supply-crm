@@ -9,7 +9,8 @@ import { cn } from '@water-supply-crm/ui';
 import { AlertTriangle, Loader2, Wallet } from 'lucide-react';
 import type { CrewCashEntry } from '@water-supply-crm/types';
 import { CREW_CASH_CATEGORY_CONFIG, selectableCrewCashCategories } from '../constants';
-import { useCreateCrewCash, useUpdateCrewCash } from '../hooks/use-crew-cash';
+import { useCreateCrewCash, useUpdateCrewCash, useCrewCashDailyLimit } from '../hooks/use-crew-cash';
+import { CrewCashLimitHint, exceedsCrewCashLimit } from './crew-cash-limit-hint';
 import { PaidFromCashField } from '../../../components/shared/paid-from-cash-field';
 import { EmployeeSelect, type CrewCashEmployeeOption } from './employee-select';
 
@@ -82,8 +83,17 @@ export function CrewCashForm({ open, onOpenChange, sheetId, employees, entry, is
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, entry?.id]);
 
+  // Vendor's daily per-employee cap (off unless configured). Lowering an existing entry is always allowed,
+  // mirroring the server, so only a new or raised amount is checked.
+  const { data: limitStatus } = useCrewCashDailyLimit(
+    { employeeId: form.employeeId, dailySheetId: sheetId, excludeEntryId: entry?.id },
+    open,
+  );
+  const checkedAmount = isEdit && entry && (form.amount ?? 0) <= entry.amount ? undefined : form.amount;
+  const overLimit = exceedsCrewCashLimit(limitStatus, checkedAmount);
+
   const isValid =
-    !!form.employeeId && !!form.category && !!form.amount && form.amount > 0 &&
+    !!form.employeeId && !!form.category && !!form.amount && form.amount > 0 && !overLimit &&
     (!needsReason || reason.trim().length >= 3);
 
   const handleSubmit = () => {
@@ -210,6 +220,7 @@ export function CrewCashForm({ open, onOpenChange, sheetId, employees, entry, is
               }
               className="h-12 text-xl font-black font-mono"
             />
+            <CrewCashLimitHint status={limitStatus} amount={checkedAmount} />
           </div>
 
           {/* Notes — optional, never required (doc §4/§13's "forgotten entries" risk). */}

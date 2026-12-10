@@ -53,11 +53,15 @@ export function PayrollSettings() {
   const [cashWindowCategories, setCashWindowCategories] = useState<StaffLedgerCategory[]>([]);
   const [maxDeductionEnabled, setMaxDeductionEnabled] = useState(false);
   const [maxDeductionPercent, setMaxDeductionPercent] = useState(50);
+  const [crewCashLimitEnabled, setCrewCashLimitEnabled] = useState(false);
+  const [crewCashDailyLimit, setCrewCashDailyLimit] = useState(350);
 
   useEffect(() => {
     if (!config) return;
     setMaxDeductionEnabled(config.maxDeductionPercent != null);
     setMaxDeductionPercent(config.maxDeductionPercent ?? 50);
+    setCrewCashLimitEnabled(config.crewCashDailyLimit != null);
+    setCrewCashDailyLimit(config.crewCashDailyLimit ?? 350);
     setCutoffDay(config.cutoffDay);
     setCashWindowEnabled(config.cashCutoffDay != null);
     setCashCutoffDay(config.cashCutoffDay ?? 10);
@@ -92,13 +96,17 @@ export function PayrollSettings() {
 
   const maxDeductionValid = Number.isInteger(maxDeductionPercent) && maxDeductionPercent >= 1 && maxDeductionPercent <= 100;
 
+  const crewCashLimitValid = Number.isInteger(crewCashDailyLimit) && crewCashDailyLimit >= 1;
+
   const onSave = () => {
     if (maxDeductionEnabled && !maxDeductionValid) return;
+    if (crewCashLimitEnabled && !crewCashLimitValid) return;
     save({
       cutoffDay,
       cashCutoffDay: cashWindowEnabled ? cashCutoffDay : null,
       cashWindowCategories: cashWindowEnabled ? cashWindowCategories : [],
       maxDeductionPercent: maxDeductionEnabled ? maxDeductionPercent : null,
+      crewCashDailyLimit: crewCashLimitEnabled ? crewCashDailyLimit : null,
     });
   };
 
@@ -280,10 +288,71 @@ export function PayrollSettings() {
         </CardContent>
       </Card>
 
+      <Card className="bg-card/50 backdrop-blur-sm border-border/50">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Wallet className="h-4 w-4 text-muted-foreground" />
+            Crew Cash Daily Limit (Optional)
+          </CardTitle>
+          <p className="text-sm text-muted-foreground">
+            Caps how much crew cash (meal, tea, etc. — every category) one employee can receive in a single day.
+            The day's total counts cash recorded from a daily sheet AND from the Expense Center together, so the
+            limit can't be dodged by recording in two places. Leave off for no limit (the default).
+          </p>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex items-center justify-between rounded-xl border border-border/50 px-4 py-3">
+            <div>
+              <p className="text-sm font-semibold">Limit crew cash per employee per day</p>
+              <p className="text-xs text-muted-foreground">
+                When off, nothing changes — any amount can be recorded, like today.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={crewCashLimitEnabled}
+              aria-label="Limit crew cash per employee per day"
+              onClick={() => setCrewCashLimitEnabled((v) => !v)}
+              className={cn(
+                'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+                crewCashLimitEnabled ? 'bg-emerald-500' : 'bg-input dark:bg-muted',
+              )}
+            >
+              <span
+                className={cn(
+                  'inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform',
+                  crewCashLimitEnabled ? 'translate-x-5' : 'translate-x-0.5',
+                )}
+              />
+            </button>
+          </div>
+          <div className={cn('space-y-2 max-w-xs transition-opacity', !crewCashLimitEnabled && 'opacity-50 pointer-events-none')}>
+            <Label className="text-sm font-semibold">Maximum per employee per day (₨)</Label>
+            <Input
+              type="number"
+              min={1}
+              step={1}
+              className="bg-accent/30 border-border/50 h-11 font-mono font-bold"
+              value={Number.isNaN(crewCashDailyLimit) ? '' : crewCashDailyLimit}
+              onChange={(e) => setCrewCashDailyLimit(Number(e.target.value))}
+            />
+            {crewCashLimitEnabled && !crewCashLimitValid && (
+              <p className="text-[11px] text-destructive">Enter a whole amount of ₨ 1 or more.</p>
+            )}
+            <p className="text-[11px] text-muted-foreground">
+              Example: 350 means an employee who already got ₨ 350 today can't be given more until tomorrow.
+              Lowering an existing entry is always allowed.
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+
       <div className="flex justify-end">
         <Button
           onClick={onSave}
-          disabled={isPending || (maxDeductionEnabled && !maxDeductionValid)}
+          disabled={isPending || (maxDeductionEnabled && !maxDeductionValid) || (crewCashLimitEnabled && !crewCashLimitValid)}
           className="min-w-[140px] shadow-lg shadow-primary/20"
         >
           {isPending ? 'Saving...' : 'Save Settings'}

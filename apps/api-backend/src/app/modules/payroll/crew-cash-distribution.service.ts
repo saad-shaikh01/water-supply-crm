@@ -29,6 +29,8 @@ import { StaffLedgerService } from './staff-ledger.service';
 import { resolveSheetLedgerDate } from './sheet-ledger-date.util';
 import { VanCashLedgerService } from '../van-cash-ledger/van-cash-ledger.service';
 import { resolveSheetCash, SHEET_CASH_RELOAD_INCLUDE } from '../daily-sheet/sheet-cash.util';
+import { assertCrewCashDailyLimit, getCrewCashDailyStatus } from './crew-cash-daily-limit.util';
+import { CrewCashDailyLimitQueryDto } from './dto/crew-cash-daily-limit-query.dto';
 import { CreateCrewCashDistributionDto } from './dto/create-crew-cash-distribution.dto';
 import { UpdateCrewCashDistributionDto } from './dto/update-crew-cash-distribution.dto';
 import { ApproveCrewCashDistributionDto } from './dto/approve-crew-cash-distribution.dto';
@@ -254,6 +256,14 @@ export class CrewCashDistributionService implements OnModuleInit {
       throw new BadRequestException('The selected employee was not found or is inactive.');
     }
 
+    // Vendor daily per-employee crew cash cap (off by default) — counts sheet-linked + standalone rows.
+    await assertCrewCashDailyLimit(this.prisma, {
+      vendorId: user.vendorId,
+      employeeId: dto.employeeId,
+      day: sheet.date,
+      amount: dto.amount,
+    });
+
     // Trip feature: same trip attribution ExpenseService uses — inferred
     // server-side, never an API param. Open sheet → the active trip; closed
     // sheet (no active trip) → its last-ended trip, like ExpenseService.createClosed.
@@ -368,6 +378,17 @@ export class CrewCashDistributionService implements OnModuleInit {
       const categoryChanged = dto.category !== undefined && dto.category !== entry.category;
       const amountChanged = dto.amount !== undefined && dto.amount !== entry.amount;
       const paymentChanged = dto.paidFromCash !== undefined && dto.paidFromCash !== entry.paidFromCash;
+
+      // Only a RAISED amount can breach the daily cap; lowering must always stay possible.
+      if (dto.amount !== undefined && dto.amount > entry.amount) {
+        await assertCrewCashDailyLimit(this.prisma, {
+          vendorId: user.vendorId,
+          employeeId: entry.employeeId,
+          day: entry.date,
+          amount: dto.amount,
+          excludeDistributionId: entry.id,
+        });
+      }
 
       let requiresApprovalUpdate: boolean | undefined;
       let clearApproval = false;
@@ -828,6 +849,17 @@ export class CrewCashDistributionService implements OnModuleInit {
       const targetCategory = dto.newCategory ?? row.category;
       const targetAmount = dto.newAmount ?? row.amount;
 
+      // Daily cap: re-check when the amount rises or the entry moves to another employee.
+      if (isReassignment || targetAmount > row.amount) {
+        await assertCrewCashDailyLimit(this.prisma, {
+          vendorId: user.vendorId,
+          employeeId: targetEmployeeId,
+          day: row.date,
+          amount: targetAmount,
+          excludeDistributionId: row.id,
+        });
+      }
+
       if (isReassignment) {
         const targetEmployee = await tx.user.findFirst({
           where: { id: targetEmployeeId, vendorId: user.vendorId },
@@ -986,6 +1018,27 @@ export class CrewCashDistributionService implements OnModuleInit {
       effectiveDate: new Date().toISOString(),
       description: `Crew Cash correction (was ${row.category} ${row.amount} for ${row.employeeId}) — ${category}: ${reason}`,
     });
+  }
+
+  /** Cap + recorded-so-far for one employee/day. `excludeEntryId` may be a sheet-linked row (edit mode). */
+  async getDailyLimitStatus(user: AuthUser, query: CrewCashDailyLimitQueryDto) {
+    let day: Date | string = query.date ?? new Date();
+    if (query.dailySheetId) {
+      const sheet = await this.prisma.dailySheet.findFirst({
+        where: { id: query.dailySheetId, vendorId: user.vendorId },
+        select: { date: true },
+      });
+      if (!sheet) throw new NotFoundException('Daily sheet not found.');
+      day = sheet.date;
+    }
+    const { limit, recorded } = await getCrewCashDailyStatus(this.prisma, {
+      vendorId: user.vendorId,
+      employeeId: query.employeeId,
+      day,
+      excludeDistributionId: query.excludeEntryId,
+      excludeStandaloneId: query.excludeEntryId,
+    });
+    return { limit, recorded, remaining: limit === null ? null : Math.max(0, limit - recorded) };
   }
 
   /** All Crew Cash Distribution rows for one sheet — tenancy-scoped, no dedicated permission (see rbac-permission-catalog.md §28). */

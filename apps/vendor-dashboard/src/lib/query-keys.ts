@@ -60,6 +60,8 @@ export const queryKeys = {
   // Crew Cash Distribution (docs/features/crew-operational-cash-distribution.md).
   crewCash: {
     forSheet: (sheetId: string) => ['crew-cash', 'for-sheet', sheetId] as const,
+    dailyLimit: (params: object) => ['crew-cash', 'daily-limit', params] as const,
+    dailyLimitAll: () => ['crew-cash', 'daily-limit'] as const,
   },
   // Customer Communication Center (docs/features/customer-communication-center.md).
   communication: {

@@ -6,6 +6,7 @@ import { paginate } from '../../common/helpers/paginate';
 import { isFutureVendorDate, vendorDateString } from '../../common/helpers/date.util';
 import { AuditService } from '../audit/audit.service';
 import { CashLedgerPeriodGuard } from '../van-cash-ledger/cash-ledger-period.guard';
+import { assertCrewCashDailyLimit } from './crew-cash-daily-limit.util';
 import { StaffLedgerService } from './staff-ledger.service';
 import { isStandaloneCrewCashTwinLocked, STANDALONE_CREW_CASH_LOCKED_REASON } from './standalone-crew-cash-lock.util';
 import { CreateStandaloneCrewCashDto } from './dto/create-standalone-crew-cash.dto';
@@ -70,6 +71,14 @@ export class StandaloneCrewCashService {
     const date = dto.date ? new Date(dto.date) : new Date();
 
     await this.periodGuard.assertWritable(user.vendorId, [date], { userId: user.userId });
+
+    // Vendor daily per-employee crew cash cap (off by default) — counts sheet-linked + standalone rows.
+    await assertCrewCashDailyLimit(this.prisma, {
+      vendorId: user.vendorId,
+      employeeId: dto.employeeId,
+      day: date,
+      amount: dto.amount,
+    });
 
     const created = await this.prisma.$transaction(async (tx) => {
       const ledgerEntry = await this.staffLedger.createTx(tx, user, {
@@ -194,6 +203,17 @@ export class StandaloneCrewCashService {
 
     // Cash-ledger period guard — an edit writes into BOTH the old and the new date's period.
     await this.periodGuard.assertWritable(user.vendorId, [row.date, newDate], { userId: user.userId });
+
+    // Daily cap: re-check when the amount rises, or the entry moves to another employee / day.
+    if (employeeChanged || dateChanged || newAmount > row.amount) {
+      await assertCrewCashDailyLimit(this.prisma, {
+        vendorId: user.vendorId,
+        employeeId: newEmployeeId,
+        day: newDate,
+        amount: newAmount,
+        excludeStandaloneId: row.id,
+      });
+    }
 
     // Fail fast (nothing mutated) when the twin is already locked / inconsistent. Re-checked
     // inside the tx against the live row so a concurrent payroll lock can't slip through.

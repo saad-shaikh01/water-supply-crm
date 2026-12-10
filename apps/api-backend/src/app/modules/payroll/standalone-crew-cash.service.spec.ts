@@ -91,6 +91,8 @@ function makeService(
     },
     user: { findFirst: jest.fn().mockResolvedValue(employeeExists ? { id: 'some-user' } : null) },
     staffLedgerEntry: { findFirst: jest.fn().mockResolvedValue(twin) },
+    // Daily crew cash cap (off by default = no limit configured).
+    payrollVendorConfig: { findUnique: jest.fn().mockResolvedValue(null) },
   };
 
   const staffLedger = {
@@ -417,6 +419,17 @@ describe('StandaloneCrewCashService', () => {
 
   describe('create()', () => {
     const base = { employeeId: EMPLOYEE_ID, category: CrewCashCategory.TEA, amount: 100 };
+
+    it('rejects (400) before writing anything when the employee already hit the daily crew cash limit', async () => {
+      const m = makeService();
+      (m.prisma as any).payrollVendorConfig.findUnique.mockResolvedValue({ crewCashDailyLimit: 350 });
+      (m.prisma as any).crewCashDistribution = { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 300 } }) };
+      (m.prisma.standaloneCrewCashExpense as any).aggregate = jest.fn().mockResolvedValue({ _sum: { amount: 0 } });
+
+      await expect(m.svc.create(managerUser, { ...base, amount: 100, date: '2026-09-10' })).rejects.toThrow(/at most Rs 50 more/);
+      expect(m.prisma.$transaction).not.toHaveBeenCalled();
+      expect(m.staffLedger.createTx).not.toHaveBeenCalled();
+    });
 
     it('rejects a future date (400) before touching anything', async () => {
       const m = makeService();

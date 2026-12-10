@@ -3238,6 +3238,9 @@ model PayrollVendorConfig {
   // charged this period — they are recorded on PayrollEntry.deferredOut and charged (again subject to
   // the same ceiling) next period via PayrollEntry.deferredIn.
   maxDeductionPercent  Int?
+  // Optional cap on crew cash per EMPLOYEE per calendar day (PKT), whole rupees, summed across sheet-linked
+  // CrewCashDistribution + standalone StandaloneCrewCashExpense (ACTIVE). null/0 = OFF (no limit).
+  crewCashDailyLimit   Int?
   updatedById          String
   updatedBy            User                  @relation(fields: [updatedById], references: [id])
   createdAt            DateTime              @default(now())

@@ -10,7 +10,8 @@ import { Loader2, Wallet } from 'lucide-react';
 import type { CrewCashCategory } from '@water-supply-crm/types';
 import { useEligibleEmployees } from '../../payroll/hooks/use-eligible-employees';
 import { CREW_CASH_SELECTABLE_CATEGORIES, CREW_CASH_CATEGORY_CONFIG } from '../constants';
-import { useCreateStandaloneCrewCash } from '../hooks/use-crew-cash';
+import { useCreateStandaloneCrewCash, useCrewCashDailyLimit } from '../hooks/use-crew-cash';
+import { CrewCashLimitHint, exceedsCrewCashLimit } from './crew-cash-limit-hint';
 
 function todayIso() {
   return new Date().toISOString().slice(0, 10);
@@ -55,7 +56,11 @@ export function StandaloneCrewCashForm({ open, onOpenChange }: StandaloneCrewCas
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  const isValid = !!form.employeeId && !!form.category && !!form.amount && form.amount > 0 && !!form.date;
+  // Vendor's daily per-employee cap (off unless configured) — counts sheet-linked + standalone cash that day.
+  const { data: limitStatus } = useCrewCashDailyLimit({ employeeId: form.employeeId, date: form.date }, open);
+  const overLimit = exceedsCrewCashLimit(limitStatus, form.amount);
+
+  const isValid = !!form.employeeId && !!form.category && !!form.amount && form.amount > 0 && !!form.date && !overLimit;
 
   const handleSubmit = () => {
     if (!isValid || !form.category || !form.amount) return;
@@ -153,6 +158,7 @@ export function StandaloneCrewCashForm({ open, onOpenChange }: StandaloneCrewCas
               }
               className="h-12 text-xl font-black font-mono"
             />
+            <CrewCashLimitHint status={limitStatus} amount={form.amount} />
           </div>
 
           <div className="space-y-2">
