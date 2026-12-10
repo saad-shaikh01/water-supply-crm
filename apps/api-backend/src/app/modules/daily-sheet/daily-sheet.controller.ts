@@ -22,6 +22,8 @@ import { DailySheetPdfService } from './pdf/daily-sheet-pdf.service';
 import { BulkImportService } from './bulk-import.service';
 import { DeliveryRepricingService } from './delivery-repricing.service';
 import { SheetResetService } from './sheet-reset.service';
+import { DailySheetScheduleSyncService } from './daily-sheet-schedule-sync.service';
+import { ApplyScheduleSyncDto, CreateSyncSheetDto, ScheduleSyncHintsQueryDto } from './dto/schedule-sync.dto';
 import { SheetActionReasonDto } from './dto/sheet-action-reason.dto';
 import { StorageService } from '../../common/storage/storage.service';
 import { BulkImportConfirmDto } from './dto/bulk-import-confirm.dto';
@@ -71,6 +73,7 @@ export class DailySheetController {
     private readonly deliveryRepricingService: DeliveryRepricingService,
     private readonly branding: VendorBrandingService,
     private readonly sheetResetService: SheetResetService,
+    private readonly scheduleSyncService: DailySheetScheduleSyncService,
   ) {}
 
   // ── Static routes MUST come before /:id ──────────────────────────────
@@ -531,6 +534,40 @@ export class DailySheetController {
   @RequireAnyPermission('daily_sheets:close', 'daily_sheets:request_close', 'daily_sheets:approve_close')
   getReconciliationPreview(@CurrentUser() user: AuthUser, @Param('id') id: string) {
     return this.dailySheetService.getReconciliationPreview(user.vendorId, id);
+  }
+
+  // ── Schedule → open-sheet sync (docs: owner-requested 2026-12) ──────────
+  // Advisory read after a customer's van/day edit: which open sheets would change?
+  @Get('schedule-sync/hints')
+  @RequirePermissions('daily_sheets:update')
+  getScheduleSyncHints(@CurrentUser() user: AuthUser, @Query() query: ScheduleSyncHintsQueryDto) {
+    return this.scheduleSyncService.getHints(user.vendorId, query.customerIds);
+  }
+
+  // A van that now has scheduled customers but no sheet today (generation skips
+  // vans with an empty schedule): create it the same way the nightly job would.
+  @Post('schedule-sync/create-sheet')
+  @RequirePermissions('daily_sheets:generate')
+  @Throttle({ short: { ttl: 1000, limit: 2 }, medium: { ttl: 60000, limit: 10 } })
+  createScheduleSyncSheet(@CurrentUser() user: AuthUser, @Body() dto: CreateSyncSheetDto) {
+    return this.scheduleSyncService.createMissingSheet(user, dto.vanId);
+  }
+
+  @Get(':id/schedule-sync/preview')
+  @RequirePermissions('daily_sheets:view')
+  previewScheduleSync(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.scheduleSyncService.preview(user.vendorId, id);
+  }
+
+  @Post(':id/schedule-sync')
+  @RequirePermissions('daily_sheets:update')
+  @Throttle({ short: { ttl: 1000, limit: 5 }, medium: { ttl: 60000, limit: 20 } })
+  applyScheduleSync(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: ApplyScheduleSyncDto,
+  ) {
+    return this.scheduleSyncService.apply(user, id, dto);
   }
 
   // Was unprotected (no @Roles) → now gated by daily_sheets:view.

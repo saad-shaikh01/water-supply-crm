@@ -8,6 +8,7 @@ import { DailySheetPdfService } from './pdf/daily-sheet-pdf.service';
 import { BulkImportService } from './bulk-import.service';
 import { DeliveryRepricingService } from './delivery-repricing.service';
 import { SheetResetService } from './sheet-reset.service';
+import { DailySheetScheduleSyncService } from './daily-sheet-schedule-sync.service';
 import { AuditModule } from '../audit/audit.module';
 import { DeliveryIssueModule } from '../delivery-issue/delivery-issue.module';
 import { NotificationsModule } from '../notifications/notifications.module';
@@ -46,7 +47,7 @@ import { CustomerDepositsModule } from '../customer-deposits/customer-deposits.m
     CustomerDepositsModule,
   ],
   controllers: [DailySheetController],
-  providers: [DailySheetService, DailySheetProcessor, DailySheetPdfService, BulkImportService, DeliveryRepricingService, SheetResetService],
+  providers: [DailySheetService, DailySheetProcessor, DailySheetPdfService, BulkImportService, DeliveryRepricingService, SheetResetService, DailySheetScheduleSyncService],
   exports: [DailySheetService],
 })
 export class DailySheetModule {}

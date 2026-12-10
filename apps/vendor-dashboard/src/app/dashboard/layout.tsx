@@ -6,6 +6,7 @@ import { ImpersonationBanner } from '../../components/layout/impersonation-banne
 import { DriverMobileNav } from '../../components/layout/driver-mobile-nav';
 import { RouteGuard } from '../../components/authz/route-guard';
 import { LockOverrideProvider } from '../../features/van-cash-ledger/lock-override/lock-override-provider';
+import { ScheduleSyncPromptHost } from '../../features/daily-sheets/schedule-sync/schedule-sync-prompt-host';
 import { ReceiptPrintDialog } from '../../features/receipt-printing/components/receipt-print-dialog';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
@@ -46,6 +47,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       <LockOverrideProvider />
       {/* Thermal receipt printing: one dialog for every delivery-recording flow. */}
       <ReceiptPrintDialog />
+      {/* After a customer schedule edit: offer to sync today's open sheets (advisory). */}
+      <ScheduleSyncPromptHost />
     </NuqsAdapter>
   );
 }

@@ -42,6 +42,7 @@ import { cn } from '@water-supply-crm/ui';
 import type { DeliveryItem, DeliveryItemMoveLogEntry, LoadTrip, VehicleDailyCheckEntry } from '@water-supply-crm/types';
 import { useAuthStore } from '../../../store/auth.store';
 import { usePermissions } from '../../authz/hooks/use-permissions';
+import { ScheduleSyncBanner } from '../schedule-sync/schedule-sync-banner';
 import { SheetDetailHeader } from './sheet-detail-header';
 import { saveBlob } from '../../van-cash-ledger/lib/download-file';
 import { LoadTripsSection } from './load-trips-section';
@@ -811,6 +812,8 @@ export function SheetDetail({ sheetId }: SheetDetailProps) {
           )}
         </div>
       )}
+
+      <ScheduleSyncBanner sheetId={sheetId} enabled={!isWalkIn && !isClosed && canUpdateSheet && !isDriver} />
 
       {!isWalkIn && canRecordVehicleCheck && data.crewConfirmed && !startCheck && !isClosed && (
         <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex items-center gap-3 flex-wrap">

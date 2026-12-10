@@ -201,15 +201,19 @@ export const useCreateCustomer = () => {
   });
 };
 
+import { offerScheduleSync } from '../../daily-sheets/schedule-sync/schedule-sync.store';
+
 export const useUpdateCustomer = () => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: Record<string, unknown> }) =>
       customersApi.update(id, data),
-    onSuccess: (_, { id }) => {
+    onSuccess: (_, { id, data }) => {
       queryClient.invalidateQueries({ queryKey: ['customers'] });
       queryClient.invalidateQueries({ queryKey: queryKeys.customers.one(id) });
       toast.success('Customer updated successfully');
+      // Schedule edited → offer to bring today's open sheets in line (advisory; applies nothing).
+      if (data && 'deliverySchedule' in data) offerScheduleSync([id]);
     },
     onError: () => toast.error('Failed to update customer'),
   });
@@ -442,8 +446,9 @@ export const useBulkUpdateSchedule = () => {
   return useMutation({
     mutationFn: (data: { customerIds: string[]; vanId?: string; dayOfWeek?: number }): Promise<BulkScheduleUpdateResult> =>
       customersApi.bulkUpdateSchedule(data).then((r) => r.data),
-    onSuccess: (result) => {
+    onSuccess: (result, variables) => {
       queryClient.invalidateQueries({ queryKey: ['customers'] });
+      if (result.updatedCount > 0) offerScheduleSync(variables.customerIds);
       if (result.skippedCount > 0) {
         toast.warning(
           `Updated ${result.updatedCount} of ${result.requestedCount} customer(s) — ${result.skippedCount} skipped (no van assigned)`,

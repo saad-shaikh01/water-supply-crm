@@ -5,6 +5,7 @@ import { Test } from '@nestjs/testing';
 import { DailySheetController } from './daily-sheet.controller';
 import { DailySheetService } from './daily-sheet.service';
 import { SheetResetService } from './sheet-reset.service';
+import { DailySheetScheduleSyncService } from './daily-sheet-schedule-sync.service';
 import { DailySheetPdfService } from './pdf/daily-sheet-pdf.service';
 import { BulkImportService } from './bulk-import.service';
 import { DeliveryRepricingService } from './delivery-repricing.service';
@@ -38,6 +39,7 @@ describe('daily sheet cancel & redo routes', () => {
       providers: [
         { provide: DailySheetService, useValue: {} },
         { provide: SheetResetService, useValue: reset },
+        { provide: DailySheetScheduleSyncService, useValue: {} },
         { provide: DailySheetPdfService, useValue: {} },
         { provide: BulkImportService, useValue: {} },
         { provide: StorageService, useValue: {} },
