@@ -38,6 +38,7 @@ const TRANSACTION_TYPES = [
   { value: '', label: 'All Types' },
   { value: 'DELIVERY', label: 'Delivery' },
   { value: 'PAYMENT', label: 'Payment' },
+  { value: 'TAX_DEDUCTION', label: 'Income tax deducted' },
   { value: 'ADJUSTMENT', label: 'Adjustment' },
   { value: 'COLLECTION', label: 'Collection' },
   { value: 'HISTORICAL', label: 'Imported history' },
@@ -94,6 +95,8 @@ export function TransactionList({ customerId: overrideCustomerId }: TransactionL
     createdAt: string;
     customer?: { id: string; name: string; phoneNumber?: string | null };
     description?: string;
+    /** Income tax recorded together with this payment (stored negative). */
+    taxDeduction?: { amount: number } | null;
     // Already existed on the Transaction model (set whenever a delivery is
     // recorded) — just newly selected by ledger.service.ts so this page can
     // reuse it, same as delivery-items-list.tsx's item.id.
@@ -477,6 +480,11 @@ export function TransactionList({ customerId: overrideCustomerId }: TransactionL
                   )}>
                     {isPayment ? '-' : '+'} ₨ {Math.abs(amount).toLocaleString()}
                   </div>
+                  {r.taxDeduction && (
+                    <span className="text-[10px] text-muted-foreground whitespace-nowrap">
+                      + ₨{Math.abs(Number(r.taxDeduction.amount)).toLocaleString()} tax
+                    </span>
+                  )}
                   {r.lastEditedAt && (
                     <button
                       type="button"

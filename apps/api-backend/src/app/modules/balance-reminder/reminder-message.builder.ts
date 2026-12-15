@@ -17,6 +17,8 @@ export interface BuiltMessage {
 export interface WarningFigures {
   invoiceAmount: number;
   paymentReceived: number;
+  /** Income tax withheld against the invoice; only customers who withhold have it. */
+  taxDeducted?: number;
   outstanding: number;
   currentBalance: number;
 }
@@ -69,7 +71,9 @@ export function buildWarningMessage(opts: { name: string; customerCode: string; 
       opts.customerCode,
       f.outstanding.toFixed(2),
       f.invoiceAmount.toFixed(2),
-      f.paymentReceived.toFixed(2),
+      f.taxDeducted
+        ? `${f.paymentReceived.toFixed(2)} (Income tax deducted: Rs. ${f.taxDeducted.toFixed(2)})`
+        : f.paymentReceived.toFixed(2),
       f.currentBalance.toFixed(2),
     ],
     withDocument: true,

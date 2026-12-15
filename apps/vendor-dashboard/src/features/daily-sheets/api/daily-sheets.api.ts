@@ -249,6 +249,7 @@ export interface RecordWalkInDeliveryData {
   emptyReceived: number;
   filledReceived: number;
   cashCollected: number;
+  taxDeducted?: number;
   /** YYYY-MM-DD; today or earlier. */
   date: string;
   deliveryChannel: 'SELF_PICKUP' | 'THIRD_PARTY' | 'OTHER';
@@ -294,11 +295,11 @@ export const dailySheetsApi = {
   ) => apiClient.post(`/daily-sheets/${id}/items/from-order`, data),
   addAdhocItem: (
     id: string,
-    data: { customerId: string; productId: string; filledDropped: number; emptyReceived: number; cashCollected: number; priceOverride?: number },
+    data: { customerId: string; productId: string; filledDropped: number; emptyReceived: number; cashCollected: number; taxDeducted?: number; priceOverride?: number },
   ) => apiClient.post(`/daily-sheets/${id}/items/adhoc`, data),
   addCorrectionItem: (
     id: string,
-    data: { customerId: string; productId: string; filledDropped: number; emptyReceived: number; cashCollected: number; priceOverride?: number; correctionNote: string },
+    data: { customerId: string; productId: string; filledDropped: number; emptyReceived: number; cashCollected: number; taxDeducted?: number; priceOverride?: number; correctionNote: string },
   ) => apiClient.post(`/daily-sheets/${id}/items/correction`, data),
   // Walk-in / Self-Pickup Delivery — no sheet id: the backend finds-or-creates
   // the synthetic per-vendor-per-date WALK_IN sheet.

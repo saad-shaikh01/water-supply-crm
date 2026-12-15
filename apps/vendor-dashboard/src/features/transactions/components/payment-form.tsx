@@ -40,6 +40,7 @@ export function PaymentForm({ open, onOpenChange, customerId }: PaymentFormProps
   });
   const balance = Number((customerData as any)?.financialBalance ?? 0);
   const isMonthly = (customerData as any)?.paymentType === 'MONTHLY';
+  const deductsIncomeTax = !!(customerData as any)?.deductsIncomeTax;
   const customerName = (customerData as any)?.name as string | undefined;
   const customerCode = (customerData as any)?.customerCode as string | undefined;
 
@@ -59,6 +60,7 @@ export function PaymentForm({ open, onOpenChange, customerId }: PaymentFormProps
 
   const watchedAmount = watch('amount', 0);
   const watchedMode = watch('paymentMode');
+  const watchedTax = watch('taxDeducted') || 0;
   const watchedDate = watch('date');
   const isBackdated = watchedDate && watchedDate < todayStr();
 
@@ -69,6 +71,12 @@ export function PaymentForm({ open, onOpenChange, customerId }: PaymentFormProps
   // a backdate picked in a previous session doesn't silently carry over.
   useEffect(() => {
     if (!open) return;
+    // Tax withholders pay less than the bill, so a prefilled amount would be
+    // wrong (and saved with the tax would over-credit them): leave both empty.
+    if (deductsIncomeTax) {
+      reset({ amount: undefined, taxDeducted: undefined, description: '', paymentMode: 'BANK_TRANSFER', date: todayStr() });
+      return;
+    }
     if (isMonthly) {
       if (!finSummary) return; // wait for prev-month data before prefilling
       if (prevMonthRemaining > 0) {
@@ -77,7 +85,7 @@ export function PaymentForm({ open, onOpenChange, customerId }: PaymentFormProps
     } else if (balance > 0) {
       reset({ amount: balance, description: '', paymentMode: 'BANK_TRANSFER', date: todayStr() });
     }
-  }, [open, isMonthly, finSummary, balance]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, isMonthly, finSummary, balance, deductsIncomeTax]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onSubmit = (data: PaymentInput) => {
     addPayment({ customerId, data }, {
@@ -200,12 +208,33 @@ export function PaymentForm({ open, onOpenChange, customerId }: PaymentFormProps
               />
             </div>
             {errors.amount && <p className="text-xs font-medium text-destructive">{errors.amount.message}</p>}
-            {balance > 0 && watchedAmount > balance && (
+            {balance > 0 && (watchedAmount || 0) + watchedTax > balance && (
               <p className="text-xs text-amber-500 font-medium">
                 This exceeds the outstanding balance of ₨{balance.toLocaleString()} — customer will have a credit.
               </p>
             )}
           </div>
+
+          {deductsIncomeTax && (
+            <div className="space-y-2">
+              <Label className="text-sm font-semibold">Income Tax Deducted (₨)</Label>
+              <Input
+                type="number"
+                step="0.01"
+                min={0}
+                placeholder="Amount the customer withheld"
+                className="bg-accent/30 border-border/50 h-11 font-mono focus:border-primary/50 transition-all"
+                {...register('taxDeducted', { setValueAs: (v) => (v === '' || v == null ? undefined : Number(v)) })}
+              />
+              {errors.taxDeducted && <p className="text-xs font-medium text-destructive">{errors.taxDeducted.message}</p>}
+              <div className="flex justify-between text-xs font-medium text-muted-foreground">
+                <span>Remaining after this payment</span>
+                <span className="font-mono font-bold text-foreground dark:text-white">
+                  ₨{(balance - (watchedAmount || 0) - watchedTax).toLocaleString('en-PK', { maximumFractionDigits: 2 })}
+                </span>
+              </div>
+            </div>
+          )}
 
           <div className="space-y-2">
             <Label className="text-sm font-semibold flex items-center gap-2">

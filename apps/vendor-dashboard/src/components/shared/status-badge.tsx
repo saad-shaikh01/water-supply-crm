@@ -48,6 +48,7 @@ const statusConfig: Record<string, { label: string; variant: 'default' | 'second
   SETTLED: { label: 'Settled', variant: 'success' },
   // Imported pre-system history (Data Import, statements-only mode)
   HISTORICAL: { label: 'History', variant: 'outline' },
+  TAX_DEDUCTION: { label: 'Income Tax', variant: 'info' },
 };
 
 export function StatusBadge({ status }: { status: Status }) {

@@ -68,6 +68,7 @@ const TYPE_LABEL: Record<string, string> = {
   LOAD_OUT:   'Load Out',
   CHECK_IN:   'Check In',
   HISTORICAL: 'History',
+  TAX_DEDUCTION: 'Income Tax',
 };
 
 const TYPE_COLOR: Record<string, string> = {
@@ -77,6 +78,7 @@ const TYPE_COLOR: Record<string, string> = {
   LOAD_OUT:   C.cyan,
   CHECK_IN:   C.cyan,
   HISTORICAL: C.muted,
+  TAX_DEDUCTION: C.purple,
 };
 
 // ── Page geometry ───────────────────────────────────────────────────────────
@@ -150,6 +152,24 @@ const OCOL = {
   amt:  { x: MARGIN + 355, w: 80     },
   bal:  { x: MARGIN + 435, w: 80.28  },
 };
+
+/** Income tax the customer withheld within the statement window (TAX_DEDUCTION rows are stored negative). */
+export function totalTaxDeducted(transactions: Array<{ type: string; amount: number | null }>): number {
+  return transactions.reduce((sum, t) => (t.type === 'TAX_DEDUCTION' ? sum + Math.abs(t.amount ?? 0) : sum), 0);
+}
+
+/** Running balance after whichever of `rows` comes last in the statement's order. */
+function lastRunning(
+  ordered: Array<{ id: string }>,
+  runningAfter: Map<string, number>,
+  rows: Array<{ id: string } | undefined>,
+): number | undefined {
+  const ids = new Set(rows.filter(Boolean).map((r) => r!.id));
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    if (ids.has(ordered[i].id)) return runningAfter.get(ordered[i].id);
+  }
+  return undefined;
+}
 
 interface DeliveryRow {
   date: Date;
@@ -249,7 +269,9 @@ export class CustomerStatementPdfService {
     // otherwise the table reads "just this period" while the chip reads
     // "everything", which is exactly the confusion this mode exists to avoid.
     // Period Only's chip shows the plain total of this period's delivery amounts.
-    const chipBalance = periodOnly ? deliveryRows.reduce((sum, r) => sum + r.amountDue, 0) : closingBalance;
+    const taxTotal = totalTaxDeducted(transactions);
+    const periodTotal = deliveryRows.reduce((sum, r) => sum + r.amountDue, 0);
+    const chipBalance = periodOnly ? periodTotal - taxTotal : closingBalance;
     this.drawInfoCards(doc, customer, month, toMonth, chipBalance, ratePerBottle, !!periodOnly);
 
     doc.y += 18;
@@ -263,6 +285,22 @@ export class CustomerStatementPdfService {
     doc.y += 20;
     const showFilled = deliveryRows.some((r) => r.filledPickup > 0);
     this.drawDeliveryCard(doc, deliveryRows, rowsOpeningBalance, periodOnly ? (showFilled ? DCOL_PERIOD_ONLY_WITH_FILLED : DCOL_PERIOD_ONLY) : (showFilled ? DCOL_WITH_FILLED : DCOL_BASE), !!periodOnly, imageSource(branding.icon ?? branding.logo, ICON_PATH));
+
+    // Customers who withhold income tax: state it under the delivery table so
+    // Balance = Due − Received − Tax is visible. Nothing drawn when there is none.
+    if (taxTotal > 0) {
+      doc.y += 8;
+      this.drawTaxSummary(
+        doc,
+        periodOnly
+          ? [
+              { label: 'Total', value: periodTotal },
+              { label: 'Less: Income Tax Deducted', value: taxTotal },
+              { label: 'Net Payable', value: periodTotal - taxTotal },
+            ]
+          : [{ label: 'Income Tax Deducted (this period)', value: taxTotal }],
+      );
+    }
 
     // Period Only is deliveries-only: payments / adjustments etc. are left out.
     if (otherRows.length && !periodOnly) {
@@ -292,9 +330,13 @@ export class CustomerStatementPdfService {
     }
 
     const paymentByItemId = new Map<string, any>();
+    const taxByItemId = new Map<string, any>();
     for (const t of transactions) {
       if (t.type === 'PAYMENT' && t.dailySheetItemId) {
         paymentByItemId.set(t.dailySheetItemId, t);
+      }
+      if (t.type === 'TAX_DEDUCTION' && t.dailySheetItemId) {
+        taxByItemId.set(t.dailySheetItemId, t);
       }
     }
 
@@ -314,6 +356,7 @@ export class CustomerStatementPdfService {
       totalBottles += filledDropped;
 
       const dsi = t.dailySheetItem;
+      const tax = t.dailySheetItemId ? taxByItemId.get(t.dailySheetItemId) : undefined;
       deliveryRows.push({
         date: t.createdAt,
         trans: t.id.slice(-6).toUpperCase(),
@@ -323,7 +366,8 @@ export class CustomerStatementPdfService {
         bottleBalance: dsi?.bottleBalanceAfter ?? null,
         amountDue,
         amountReceived: paired ? Math.abs(paired.amount ?? 0) : 0,
-        runningBalance: runningAfter.get(paired ? paired.id : t.id) ?? running,
+        // The stop's balance is after ALL of its rows; ties in createdAt give no order.
+        runningBalance: lastRunning(transactions, runningAfter, [t, paired, tax]) ?? running,
         dailySheetItemId: t.dailySheetItemId ?? null,
         pricePerBottle: dsi?.pricePerBottle ?? null,
         repriceEligible:
@@ -601,6 +645,21 @@ export class CustomerStatementPdfService {
       doc.fillColor(C.navyText).font('Helvetica-Bold').fontSize(7.5)
         .text(this.rs(finalBalance), cols.amt.x + 3, ty, { width: cols.amt.w - 10, align: 'right', lineBreak: false });
     }
+  }
+
+  private drawTaxSummary(doc: PDFKit.PDFDocument, lines: Array<{ label: string; value: number }>): void {
+    const lineH = 16;
+    const h = lines.length * lineH + 8;
+    if (doc.y + h > PAGE_H - MARGIN) doc.addPage();
+    const y = doc.y;
+    this.shadowCard(doc, MARGIN, y, CONTENT_W, h);
+    lines.forEach((line, i) => {
+      const ty = y + 8 + i * lineH;
+      doc.fillColor(C.navyText).font('Helvetica-Bold').fontSize(8)
+        .text(line.label, MARGIN + 12, ty, { width: CONTENT_W / 2, lineBreak: false });
+      doc.text(this.rs(line.value), MARGIN + CONTENT_W / 2, ty, { width: CONTENT_W / 2 - 12, align: 'right', lineBreak: false });
+    });
+    doc.y = y + h;
   }
 
   // ── Other transactions card ─────────────────────────────────────────────────

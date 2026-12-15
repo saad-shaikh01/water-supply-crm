@@ -381,6 +381,8 @@ export interface CustomerStatementData {
     totalFilled: number;
     totalDue: number;
     totalRecv: number;
+    /** Income tax the customer withheld in this period (0 for everyone else). */
+    totalTax: number;
     finalBalance: number;
   };
 }

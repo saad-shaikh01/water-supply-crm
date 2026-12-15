@@ -22,6 +22,11 @@ export class CreateCustomerDto {
   @IsBoolean()
   isBillingExempt?: boolean;
 
+  /** Customer withholds income tax from our bill (enables the "tax deducted" field on payments). */
+  @IsOptional()
+  @IsBoolean()
+  deductsIncomeTax?: boolean;
+
   @IsOptional()
   @IsString()
   customerCode?: string; // auto-generated if not provided

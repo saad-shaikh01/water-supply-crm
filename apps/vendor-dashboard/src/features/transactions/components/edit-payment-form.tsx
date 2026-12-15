@@ -22,6 +22,8 @@ export interface EditablePaymentRow {
   /** Optimistic-lock token: the exact ISO string the row was loaded with. */
   updatedAt: string;
   customer?: { id?: string; name?: string } | null;
+  /** Income tax recorded with this payment (stored negative). */
+  taxDeduction?: { amount: number } | null;
 }
 
 interface EditPaymentFormProps {
@@ -45,6 +47,10 @@ export function EditPaymentForm({ open, onOpenChange, transaction }: EditPayment
     (customerData as { financialBalance?: number } | undefined)?.financialBalance ?? 0,
   );
 
+  const recordedTax = Math.abs(Number(transaction?.taxDeduction?.amount ?? 0));
+  const showTax =
+    recordedTax > 0 || !!(customerData as { deductsIncomeTax?: boolean } | undefined)?.deductsIncomeTax;
+
   const {
     register, handleSubmit, reset, watch, setValue,
     formState: { errors },
@@ -58,6 +64,7 @@ export function EditPaymentForm({ open, onOpenChange, transaction }: EditPayment
     if (open && transaction) {
       reset({
         amount: Math.abs(Number(transaction.amount)),
+        taxDeducted: Math.abs(Number(transaction.taxDeduction?.amount ?? 0)) || undefined,
         description: transaction.description ?? '',
         reason: undefined,
         reasonNote: '',
@@ -76,6 +83,8 @@ export function EditPaymentForm({ open, onOpenChange, transaction }: EditPayment
         id: transaction.id,
         data: {
           amount: values.amount,
+          // A cleared field means "no tax", so send 0 rather than omitting it.
+          taxDeducted: showTax ? (values.taxDeducted ?? 0) : undefined,
           description: values.description,
           reason: values.reason,
           reasonNote: values.reason === 'OTHER' ? values.reasonNote : undefined,
@@ -132,6 +141,21 @@ export function EditPaymentForm({ open, onOpenChange, transaction }: EditPayment
               </p>
             )}
           </div>
+
+          {showTax && (
+            <div className="space-y-2">
+              <Label className="text-sm font-semibold">Income Tax Deducted (₨)</Label>
+              <Input
+                type="number"
+                step="0.01"
+                min={0}
+                placeholder="0.00"
+                className="bg-accent/30 border-border/50 h-11 font-mono focus:border-primary/50 transition-all"
+                {...register('taxDeducted', { setValueAs: (v) => (v === '' || v == null ? undefined : Number(v)) })}
+              />
+              {errors.taxDeducted && <p className="text-xs font-medium text-destructive">{errors.taxDeducted.message}</p>}
+            </div>
+          )}
 
           <div className="space-y-2">
             <Label className="text-sm font-semibold flex items-center gap-2">

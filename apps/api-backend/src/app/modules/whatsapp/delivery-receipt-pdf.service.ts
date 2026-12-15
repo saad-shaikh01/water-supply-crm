@@ -23,6 +23,8 @@ export interface DeliveryReceiptData {
   /** Already-filled bottles received back from the customer (account closing, excess stock return). */
   filledReceived?: number;
   cashCollected: number;
+  /** Income tax the customer withheld at this delivery; row omitted when absent. */
+  taxDeducted?: number;
   pricePerBottle: number;
   financialBalanceAfter: number;
   bottleBalanceAfter: number;
@@ -128,6 +130,7 @@ export class DeliveryReceiptPdfService {
         { label: 'Balance Bottles',   value: `${data.bottleBalanceAfter} bottles` },
         { label: 'Delivery Amount',   value: `Rs. ${deliveryAmount.toFixed(2)}`, emphasize: true },
         { label: 'Cash Collected',    value: `Rs. ${data.cashCollected.toFixed(2)}` },
+        ...(data.taxDeducted ? [{ label: 'Income Tax Deducted', value: `Rs. ${data.taxDeducted.toFixed(2)}` }] : []),
       ];
       this.drawDetailCard(doc, rows);
 

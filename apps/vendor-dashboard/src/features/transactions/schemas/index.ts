@@ -12,6 +12,8 @@ export const PAYMENT_MODE_LABELS: Record<PaymentMode, string> = {
 
 export const paymentSchema = z.object({
   amount: z.number().positive('Amount must be positive'),
+  /** Income tax the customer withheld — only shown for customers with that toggle on. */
+  taxDeducted: z.number().min(0, 'Cannot be negative').optional(),
   description: z.string().optional(),
   paymentMode: z.enum(PAYMENT_MODES),
   /** YYYY-MM-DD. Defaults to today; a past date backdates the transaction. */
@@ -51,6 +53,7 @@ const requireNoteForOther = (
 export const editPaymentSchema = z
   .object({
     amount: z.number().positive('Amount must be positive'),
+    taxDeducted: z.number().min(0, 'Cannot be negative').optional(),
     description: z.string().optional(),
     reason: z.enum(PAYMENT_EDIT_REASONS),
     reasonNote: z.string().optional(),

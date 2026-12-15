@@ -25,6 +25,8 @@ const emptyForm = {
   emptyReceived: undefined as number | undefined,
   filledReceived: undefined as number | undefined,
   cashCollected: undefined as number | undefined,
+  taxDeducted: undefined as number | undefined,
+  deductsIncomeTax: false,
 };
 
 export function AdhocDeliveryDialog({ open, onClose, sheetId }: AdhocDeliveryDialogProps) {
@@ -76,7 +78,7 @@ export function AdhocDeliveryDialog({ open, onClose, sheetId }: AdhocDeliveryDia
     enabled: debouncedQuery.length >= 1,
   });
 
-  const searchResults: { id: string; name: string; customerCode?: string }[] =
+  const searchResults: { id: string; name: string; customerCode?: string; deductsIncomeTax?: boolean }[] =
     (customerSearchData as any)?.data ?? (customerSearchData as any)?.items ?? [];
 
   const { data: productsData } = useQuery({
@@ -94,8 +96,14 @@ export function AdhocDeliveryDialog({ open, onClose, sheetId }: AdhocDeliveryDia
     }
   }, [products]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleSelectCustomer = (customer: { id: string; name: string }) => {
-    setForm((p) => ({ ...p, customerId: customer.id, customerName: customer.name }));
+  const handleSelectCustomer = (customer: { id: string; name: string; deductsIncomeTax?: boolean }) => {
+    setForm((p) => ({
+      ...p,
+      customerId: customer.id,
+      customerName: customer.name,
+      deductsIncomeTax: !!customer.deductsIncomeTax,
+      taxDeducted: undefined,
+    }));
     setSearchQuery(customer.name);
     setShowDropdown(false);
   };
@@ -109,6 +117,7 @@ export function AdhocDeliveryDialog({ open, onClose, sheetId }: AdhocDeliveryDia
       emptyReceived: form.emptyReceived ?? 0,
       filledReceived: form.filledReceived ?? 0,
       cashCollected: form.cashCollected ?? 0,
+      ...(form.deductsIncomeTax ? { taxDeducted: form.taxDeducted ?? 0 } : {}),
     }, { onSuccess: onClose });
   };
 
@@ -136,7 +145,7 @@ export function AdhocDeliveryDialog({ open, onClose, sheetId }: AdhocDeliveryDia
                 value={searchQuery}
                 onChange={(e) => {
                   setSearchQuery(e.target.value);
-                  setForm((p) => ({ ...p, customerId: '', customerName: '' }));
+                  setForm((p) => ({ ...p, customerId: '', customerName: '', deductsIncomeTax: false, taxDeducted: undefined }));
                   setShowDropdown(true);
                 }}
                 onFocus={() => {
@@ -237,6 +246,18 @@ export function AdhocDeliveryDialog({ open, onClose, sheetId }: AdhocDeliveryDia
                 className="font-mono font-bold"
               />
             </div>
+            {form.deductsIncomeTax && (
+              <div className="space-y-2">
+                <Label className="font-bold text-xs uppercase tracking-widest text-muted-foreground">Income Tax Deducted (₨)</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  value={form.taxDeducted ?? ''}
+                  onChange={(e) => setForm((p) => ({ ...p, taxDeducted: e.target.value === '' ? undefined : Number(e.target.value) }))}
+                  className="font-mono font-bold"
+                />
+              </div>
+            )}
           </div>
         </div>
 

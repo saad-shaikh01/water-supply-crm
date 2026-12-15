@@ -9,6 +9,12 @@ export class RecordPaymentDto {
   @Min(0.01)
   amount!: number;
 
+  /** Income tax the customer withheld on top of `amount`; only for customers with that toggle on. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  taxDeducted?: number;
+
   @IsOptional()
   @IsString()
   description?: string;

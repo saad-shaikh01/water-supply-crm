@@ -33,7 +33,7 @@ import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { paginate } from '../../common/helpers/paginate';
 import { vendorMonthRange } from '../../common/helpers/date.util';
 import { resolveCustomerGrouping } from '../customer-group/customer-group.helper';
-import { CustomerStatementPdfService } from './pdf/customer-statement-pdf.service';
+import { CustomerStatementPdfService, totalTaxDeducted } from './pdf/customer-statement-pdf.service';
 import { AuditService } from '../audit/audit.service';
 import { PermissionService } from '../authz/permission.service';
 import { ConsumptionQueryDto } from './dto/consumption-query.dto';
@@ -108,7 +108,7 @@ export class CustomerService {
         where: {
           customerId: { in: ids },
           vendorId,
-          type: TransactionType.PAYMENT,
+          type: { in: [TransactionType.PAYMENT, TransactionType.TAX_DEDUCTION] },
           createdAt: { gte: monthStart, lt: nextMonthStart },
         },
         _sum: { amount: true },
@@ -1155,6 +1155,7 @@ export class CustomerService {
       totalFilled: deliveryRows.reduce((s, r) => s + r.filledPickup, 0),
       totalDue: rowsOpeningBalance + deliveryRows.reduce((s, r) => s + r.amountDue, 0),
       totalRecv: deliveryRows.reduce((s, r) => s + r.amountReceived, 0),
+      totalTax: totalTaxDeducted(data.transactions),
       finalBalance: deliveryRows.length
         ? deliveryRows[deliveryRows.length - 1].runningBalance
         : rowsOpeningBalance,

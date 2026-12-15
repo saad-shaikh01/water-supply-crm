@@ -32,6 +32,12 @@ export class CorrectDeliveryDto {
   @Min(0)
   cashCollected!: number;
 
+  /** Income tax the customer withheld at this stop (settles the balance, not cash). */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  taxDeducted?: number;
+
   @IsNumber()
   @Min(0)
   @IsOptional()

@@ -190,6 +190,7 @@ function WalkInDeliveryForm({ open, onOpenChange, customerId }: WalkInDeliveryFo
   const wallets = ((customer as any)?.wallets ?? []) as Array<{ balance: number; product: { id: string; name: string } }>;
   const customPrices = ((customer as any)?.customPrices ?? []) as Array<{ productId: string; customPrice: number }>;
   const isBillingExempt = !!(customer as any)?.isBillingExempt;
+  const deductsIncomeTax = !!(customer as any)?.deductsIncomeTax;
   const balance = Number((customer as any)?.financialBalance ?? 0);
 
   const [productId, setProductId] = useState('');
@@ -199,6 +200,7 @@ function WalkInDeliveryForm({ open, onOpenChange, customerId }: WalkInDeliveryFo
   const [filledReceived, setFilledReceived] = useState<number | undefined>(undefined);
   const [showFilledReceived, setShowFilledReceived] = useState(false);
   const [cashCollected, setCashCollected] = useState<number | undefined>(undefined);
+  const [taxDeducted, setTaxDeducted] = useState<number | undefined>(undefined);
   const [channel, setChannel] = useState<Channel>('OTHER');
   const [note, setNote] = useState('');
   const [sendWhatsapp, setSendWhatsapp] = useState(true);
@@ -212,6 +214,7 @@ function WalkInDeliveryForm({ open, onOpenChange, customerId }: WalkInDeliveryFo
     setFilledReceived(undefined);
     setShowFilledReceived(false);
     setCashCollected(undefined);
+    setTaxDeducted(undefined);
     setChannel('OTHER');
     setNote('');
     setSendWhatsapp(true);
@@ -242,7 +245,8 @@ function WalkInDeliveryForm({ open, onOpenChange, customerId }: WalkInDeliveryFo
   const amount = dropped * rate;
   const walletBalance = wallets.find((w) => w.product.id === productId)?.balance ?? 0;
   const newWallet = walletBalance + dropped - empty - filledBack;
-  const newBalance = balance + amount - cash;
+  const tax = deductsIncomeTax ? (taxDeducted ?? 0) : 0;
+  const newBalance = balance + amount - cash - tax;
 
   const hasQty = dropped > 0 || empty > 0 || filledBack > 0;
   const walletWouldGoNegative = empty + filledBack > walletBalance + dropped;
@@ -259,6 +263,7 @@ function WalkInDeliveryForm({ open, onOpenChange, customerId }: WalkInDeliveryFo
         emptyReceived: empty,
         filledReceived: filledBack,
         cashCollected: cash,
+        ...(tax > 0 ? { taxDeducted: tax } : {}),
         date,
         deliveryChannel: channel,
         note: note.trim() || undefined,
@@ -379,6 +384,21 @@ function WalkInDeliveryForm({ open, onOpenChange, customerId }: WalkInDeliveryFo
             />
             <p className="text-[11px] text-muted-foreground">Leave blank if nothing was collected — the charge stays on the balance.</p>
           </div>
+
+          {deductsIncomeTax && (
+            <div className="space-y-2">
+              <Label className="text-sm font-semibold">Income tax deducted (₨)</Label>
+              <Input
+                type="number"
+                min={0}
+                step="0.01"
+                placeholder="Amount the customer withheld"
+                value={taxDeducted ?? ''}
+                onChange={(e) => setTaxDeducted(e.target.value === '' ? undefined : Number(e.target.value))}
+                className="h-11 font-mono font-bold bg-accent/30 border-border/50"
+              />
+            </div>
+          )}
 
           {/* Channel */}
           <div className="space-y-2">

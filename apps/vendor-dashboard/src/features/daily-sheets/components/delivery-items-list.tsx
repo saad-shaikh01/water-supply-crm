@@ -193,7 +193,11 @@ function CustomerHistorySection({ customerId }: { customerId: string }) {
                             {rowBottleBalance}
                           </td>
                           <td className="px-2 py-2 text-right">₨{amountDue.toLocaleString()}</td>
-                          <td className="px-2 py-2 text-right text-emerald-600 font-medium">₨{row.cashCollected.toLocaleString()}</td>
+                          <td className="px-2 py-2 text-right text-emerald-600 font-medium">₨{row.cashCollected.toLocaleString()}
+                            {!!row.taxDeducted && (
+                              <span className="block text-[10px] text-muted-foreground whitespace-nowrap">+ ₨{row.taxDeducted.toLocaleString()} tax</span>
+                            )}
+                          </td>
                           <td className={cn('px-3 py-2 text-right font-bold', balDue == null ? '' : balDue > 0 ? 'text-destructive' : 'text-emerald-600')}>
                             {balDue != null ? `₨${balDue.toLocaleString()}` : '—'}
                           </td>

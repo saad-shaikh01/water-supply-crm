@@ -10,6 +10,7 @@ const TYPE_TABS = [
   { value: '', label: 'All' },
   { value: 'DELIVERY', label: 'Deliveries' },
   { value: 'PAYMENT', label: 'Payments' },
+  { value: 'TAX_DEDUCTION', label: 'Income Tax' },
   { value: 'ADJUSTMENT', label: 'Adjustments' },
   { value: 'HISTORICAL', label: 'History' },
 ];

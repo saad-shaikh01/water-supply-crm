@@ -28,11 +28,13 @@ import { NotificationService } from '../notifications/notification.service';
 import { AuditService } from '../audit/audit.service';
 import { MessageTemplates } from '../whatsapp/templates/message.templates';
 import { CloudTemplateNames } from '../whatsapp/templates/cloud-template-names';
+import { TAX_DEDUCTION_DESCRIPTION, assertTaxAllowed, formatPaidAmount } from './tax-deduction.util';
 
 /** Plain input shapes — Phase 3 builds the class-validator DTOs that produce these. */
 export interface EditPaymentInput {
   amount: number;              // new gross payment amount, > 0
   description?: string;        // optional; when omitted keep existing description
+  taxDeducted?: number;        // omit to keep the recorded tax; 0 removes it
   reason: PaymentEditReason;
   reasonNote?: string;         // required by caller only when reason === OTHER (Phase 3 validates)
   expectedUpdatedAt: string;   // ISO timestamp the client read; optimistic-lock token
@@ -73,6 +75,10 @@ export class LedgerService {
        * was originally delivered, so returning it unopened refunds that charge. */
       filledReceived?: number;
       cashCollected: number;
+      /** Income tax the customer withheld at this stop. Settles the balance like
+       * cash but never counts as cash. Omit to keep whatever this item already
+       * posted (repricing, bulk import); pass 0 to remove it. */
+      taxDeducted?: number;
       pricePerBottle: number;
       /** Business date for the posted transactions. Defaults to now (createdAt).
        * Correction entries pass the closed sheet's date so the delivery lands on
@@ -99,6 +105,7 @@ export class LedgerService {
           { ...data, dailySheetItemId: data.dailySheetItemId },
           { totalAmount, newBottleChange, newFinancialEffect },
         );
+        // (newFinancialEffect is before tax; the repost resolves and applies it.)
         if (reposted) return { success: true };
       }
 
@@ -129,9 +136,10 @@ export class LedgerService {
         data: { balance: { increment: newBottleChange } },
       });
 
+      const taxDeducted = data.taxDeducted ?? 0;
       await tx.customer.update({
         where: { id: data.customerId },
-        data: { financialBalance: { increment: newFinancialEffect } },
+        data: { financialBalance: { increment: newFinancialEffect - taxDeducted } },
       });
 
       await tx.transaction.create({
@@ -169,6 +177,10 @@ export class LedgerService {
         });
       }
 
+      if (taxDeducted > 0) {
+        await this.createDeliveryTaxRow(tx, data, taxDeducted);
+      }
+
       await this.cache.invalidateCustomerWallets(data.vendorId, data.customerId);
       return { success: true };
     };
@@ -188,6 +200,7 @@ export class LedgerService {
       emptyReceived: number;
       filledReceived?: number;
       cashCollected: number;
+      taxDeducted?: number;
       /** Preserved from recordDelivery — keeps a corrected entry's business date
        * (the closed sheet's date) when its transactions are re-posted on edit. */
       occurredAt?: Date;
@@ -203,14 +216,19 @@ export class LedgerService {
       where: { dailySheetItemId: data.dailySheetItemId, type: TransactionType.PAYMENT },
     });
 
+    const existingTax = await tx.transaction.findFirst({
+      where: { dailySheetItemId: data.dailySheetItemId, type: TransactionType.TAX_DEDUCTION },
+    });
+    const taxDeducted = data.taxDeducted ?? Math.abs(existingTax?.amount ?? 0);
+
     // Reconstruct what was previously applied to balances from the stored row values
     const oldBottleChange = existingDelivery.bottleCount ?? 0;
     // existingDelivery.amount = positive charge; existingPayment.amount = negative cash
     const oldFinancialEffect =
-      (existingDelivery.amount ?? 0) + (existingPayment?.amount ?? 0);
+      (existingDelivery.amount ?? 0) + (existingPayment?.amount ?? 0) + (existingTax?.amount ?? 0);
 
     const deltaBottle = computed.newBottleChange - oldBottleChange;
-    const deltaFinancial = computed.newFinancialEffect - oldFinancialEffect;
+    const deltaFinancial = computed.newFinancialEffect - taxDeducted - oldFinancialEffect;
 
     if (deltaBottle < 0) {
       const currentWallet = await tx.bottleWallet.findUnique({
@@ -276,8 +294,37 @@ export class LedgerService {
       });
     }
 
+    if (taxDeducted > 0) {
+      await this.createDeliveryTaxRow(tx, data, taxDeducted);
+    }
+
     await this.cache.invalidateCustomerWallets(data.vendorId, data.customerId);
     return true;
+  }
+
+  private createDeliveryTaxRow(
+    tx: Prisma.TransactionClient,
+    data: {
+      vendorId: string;
+      customerId: string;
+      dailySheetId: string;
+      dailySheetItemId?: string;
+      occurredAt?: Date;
+    },
+    taxDeducted: number,
+  ) {
+    return tx.transaction.create({
+      data: {
+        type: TransactionType.TAX_DEDUCTION,
+        ...(data.occurredAt && { createdAt: data.occurredAt }),
+        vendorId: data.vendorId,
+        customerId: data.customerId,
+        dailySheetId: data.dailySheetId,
+        ...(data.dailySheetItemId && { dailySheetItemId: data.dailySheetItemId }),
+        amount: -taxDeducted,
+        description: TAX_DEDUCTION_DESCRIPTION,
+      },
+    });
   }
 
   async recordPayment(vendorId: string, dto: RecordPaymentDto) {
@@ -287,6 +334,8 @@ export class LedgerService {
     if (!customer) {
       throw new NotFoundException('Customer not found');
     }
+    const taxDeducted = dto.taxDeducted ?? 0;
+    assertTaxAllowed(customer, taxDeducted);
 
     // ── Backdate: today or earlier, normalised to local midnight ──
     // Mirrors the walk-in delivery date rule (daily-sheet.service.ts
@@ -318,7 +367,7 @@ export class LedgerService {
       await tx.customer.update({
         where: { id: dto.customerId },
         data: {
-          financialBalance: { decrement: dto.amount },
+          financialBalance: { decrement: dto.amount + taxDeducted },
         },
       });
 
@@ -337,6 +386,20 @@ export class LedgerService {
           customer: { select: { id: true, name: true, customerCode: true, phoneNumber: true, financialBalance: true } },
         },
       });
+
+      if (taxDeducted > 0) {
+        await tx.transaction.create({
+          data: {
+            type: TransactionType.TAX_DEDUCTION,
+            vendorId,
+            customerId: dto.customerId,
+            amount: -taxDeducted,
+            description: TAX_DEDUCTION_DESCRIPTION,
+            taxForTransactionId: transaction.id,
+            ...(occurredAt && { createdAt: occurredAt }),
+          },
+        });
+      }
 
       // Same fan-out as editPayment/deletePayment — a manual payment moves the
       // customer balance, so the overview cards (Pending Balance / Outstanding /
@@ -369,7 +432,8 @@ export class LedgerService {
     const tx = await this.prisma.transaction.findFirst({
       where: { id: txId, vendorId },
       include: {
-        customer: { select: { id: true, name: true, phoneNumber: true } },
+        customer: { select: { id: true, name: true, phoneNumber: true, deductsIncomeTax: true } },
+        taxDeduction: { select: { id: true, amount: true } },
       },
     });
     if (!tx) throw new NotFoundException('Transaction not found');
@@ -392,7 +456,11 @@ export class LedgerService {
     // than before ⇒ financialBalance must go UP.
     const oldAmount = -Number(tx.amount);
     const newAmount = input.amount;
-    const delta = oldAmount - newAmount;
+    // Omitted tax keeps what was recorded with the payment.
+    const oldTax = Math.abs(tx.taxDeduction?.amount ?? 0);
+    const newTax = input.taxDeducted ?? oldTax;
+    if (newTax > oldTax) assertTaxAllowed(tx.customer!, newTax);
+    const delta = oldAmount + oldTax - (newAmount + newTax);
 
     const updated = await this.prisma.$transaction(async (txc) => {
       const claimed = await txc.transaction.updateMany({
@@ -412,6 +480,26 @@ export class LedgerService {
         throw new ConflictException(
           'This payment was changed by someone else. Reload and try again.',
         );
+      }
+
+      if (newTax !== oldTax) {
+        if (newTax === 0) {
+          await txc.transaction.delete({ where: { id: tx.taxDeduction!.id } });
+        } else {
+          await txc.transaction.upsert({
+            where: { taxForTransactionId: txId },
+            update: { amount: -newTax, lastEditedAt: new Date(), lastEditedById: user.userId },
+            create: {
+              type: TransactionType.TAX_DEDUCTION,
+              vendorId,
+              customerId: tx.customerId,
+              amount: -newTax,
+              description: TAX_DEDUCTION_DESCRIPTION,
+              taxForTransactionId: txId,
+              createdAt: tx.createdAt,
+            },
+          });
+        }
       }
 
       if (delta !== 0) {
@@ -449,9 +537,10 @@ export class LedgerService {
       entity: 'Transaction',
       entityId: txId,
       changes: {
-        before: { amount: oldAmount, description: tx.description },
+        before: { amount: oldAmount, taxDeducted: oldTax, description: tx.description },
         after: {
           amount: newAmount,
+          taxDeducted: newTax,
           description: input.description ?? tx.description,
           editReason: input.reason,
           editReasonNote: input.reasonNote ?? null,
@@ -459,15 +548,15 @@ export class LedgerService {
       },
     });
 
-    if (delta !== 0 && updated.customer?.phoneNumber) {
+    if ((newAmount !== oldAmount || newTax !== oldTax) && updated.customer?.phoneNumber) {
       this.notifications
         .queueWhatsAppTemplate(
           updated.customer.phoneNumber,
           CloudTemplateNames.PAYMENT_RECORDED_CORRECTED,
           [
             updated.customer.name,
-            String(oldAmount),
-            String(newAmount),
+            formatPaidAmount(oldAmount, oldTax),
+            formatPaidAmount(newAmount, newTax),
             Math.max(0, updated.customer.financialBalance).toFixed(2),
           ],
           `ntf-payment-correction-${txId}-${updated.lastEditedAt!.getTime()}-wa`,
@@ -487,6 +576,7 @@ export class LedgerService {
       transaction: updated,
       previousAmount: oldAmount,
       newAmount,
+      ...((oldTax > 0 || newTax > 0) && { previousTaxDeducted: oldTax, newTaxDeducted: newTax }),
       delta,
       newBalance: updated.customer.financialBalance,
     };
@@ -507,6 +597,7 @@ export class LedgerService {
         customer: {
           select: { id: true, name: true, customerCode: true, phoneNumber: true, financialBalance: true },
         },
+        taxDeduction: { select: { amount: true } },
       },
     });
     if (!tx) throw new NotFoundException('Transaction not found');
@@ -535,7 +626,7 @@ export class LedgerService {
       [
         tx.customer.name,
         tx.customer.customerCode,
-        String(-Number(tx.amount)),
+        formatPaidAmount(-Number(tx.amount), Math.abs(tx.taxDeduction?.amount ?? 0)),
         tx.customer.financialBalance.toFixed(2),
       ],
       `ntf-payment-resend-${txId}-${Date.now()}-wa`,
@@ -573,7 +664,8 @@ export class LedgerService {
     const tx = await this.prisma.transaction.findFirst({
       where: { id: txId, vendorId },
       include: {
-        customer: { select: { id: true, name: true, phoneNumber: true } },
+        customer: { select: { id: true, name: true, phoneNumber: true, deductsIncomeTax: true } },
+        taxDeduction: { select: { id: true, amount: true } },
       },
     });
     if (!tx) throw new NotFoundException('Transaction not found');
@@ -594,6 +686,8 @@ export class LedgerService {
 
     // Original write decremented the balance by this amount; deleting undoes it.
     const reversedAmount = -Number(tx.amount);
+    // The linked tax row is removed by the FK cascade; its balance effect is ours to undo.
+    const reversedTax = Math.abs(tx.taxDeduction?.amount ?? 0);
 
     const cust = await this.prisma.$transaction(async (txc) => {
       const claimed = await txc.transaction.deleteMany({
@@ -611,7 +705,7 @@ export class LedgerService {
 
       await txc.customer.update({
         where: { id: tx.customerId! },
-        data: { financialBalance: { increment: reversedAmount } },
+        data: { financialBalance: { increment: reversedAmount + reversedTax } },
       });
 
       const row = await txc.customer.findUnique({
@@ -639,6 +733,7 @@ export class LedgerService {
       changes: {
         before: {
           amount: reversedAmount,
+          taxDeducted: reversedTax,
           description: tx.description,
           customerId: tx.customerId,
           createdAt: tx.createdAt,
@@ -656,7 +751,7 @@ export class LedgerService {
           tx.customer.phoneNumber,
           MessageTemplates.paymentReversed(
             tx.customer.name,
-            reversedAmount,
+            reversedAmount + reversedTax,
             Math.max(0, cust.financialBalance),
           ),
           `ntf-payment-reversal-${txId}-wa`,
@@ -675,6 +770,7 @@ export class LedgerService {
     return {
       transactionId: txId,
       reversedAmount,
+      ...(reversedTax > 0 && { reversedTaxDeducted: reversedTax }),
       newBalance: cust.financialBalance,
     };
   }
@@ -764,6 +860,7 @@ export class LedgerService {
         include: {
           customer: { select: { id: true, name: true, customerCode: true, phoneNumber: true } },
           product: { select: { id: true, name: true } },
+          taxDeduction: { select: { amount: true } },
           // Lets the transactions page offer "Resend Receipt" by reusing
           // DailySheetService.resendDeliveryReceipt — dailySheetItemId is
           // already a column on this model; only the linked item's status
@@ -809,7 +906,7 @@ export class LedgerService {
       ];
     }
 
-    const [deliveryAgg, paymentAgg, adjustmentAgg] = await Promise.all([
+    const [deliveryAgg, paymentAgg, adjustmentAgg, taxAgg] = await Promise.all([
       this.prisma.transaction.aggregate({
         where: { ...baseWhere, type: TransactionType.DELIVERY },
         _sum: { amount: true },
@@ -825,6 +922,11 @@ export class LedgerService {
         _sum: { amount: true },
         _count: { _all: true },
       }),
+      this.prisma.transaction.aggregate({
+        where: { ...baseWhere, type: TransactionType.TAX_DEDUCTION },
+        _sum: { amount: true },
+        _count: { _all: true },
+      }),
     ]);
 
     const totalCharges = deliveryAgg._sum.amount ?? 0;
@@ -834,6 +936,8 @@ export class LedgerService {
     const chargeCount = deliveryAgg._count._all;
     const paymentCount = paymentAgg._count._all;
     const adjustmentCount = adjustmentAgg._count._all;
+    const totalTaxDeducted = Math.abs(taxAgg._sum.amount ?? 0);
+    const taxDeductionCount = taxAgg._count._all;
 
     return {
       totalCharges,
@@ -842,8 +946,10 @@ export class LedgerService {
       chargeCount,
       paymentCount,
       adjustmentCount,
-      totalCount: chargeCount + paymentCount + adjustmentCount,
-      net: totalCharges - totalCollections + totalAdjustments,
+      totalTaxDeducted,
+      taxDeductionCount,
+      totalCount: chargeCount + paymentCount + adjustmentCount + taxDeductionCount,
+      net: totalCharges - totalCollections - totalTaxDeducted + totalAdjustments,
     };
   }
 
@@ -868,6 +974,7 @@ export class LedgerService {
         where,
         include: {
           product: { select: { id: true, name: true } },
+          taxDeduction: { select: { amount: true } },
           // Same "Resend Receipt" reuse as findAllPaginated above — this
           // customer-scoped view backs the same TransactionList component
           // (rendered on the customer detail page's transaction tab), which
@@ -925,7 +1032,7 @@ export class LedgerService {
   async getCustomerPrevMonthOutstanding(vendorId: string, customerId: string) {
     const customer = await this.prisma.customer.findFirst({
       where: { id: customerId, vendorId },
-      select: { financialBalance: true, paymentType: true },
+      select: { financialBalance: true, paymentType: true, deductsIncomeTax: true },
     });
     if (!customer) throw new NotFoundException('Customer not found');
 
@@ -936,7 +1043,7 @@ export class LedgerService {
         where: {
           customerId,
           vendorId,
-          type: TransactionType.PAYMENT,
+          type: { in: [TransactionType.PAYMENT, TransactionType.TAX_DEDUCTION] },
           createdAt: monthRange,
         },
         _sum: { amount: true },
@@ -957,6 +1064,7 @@ export class LedgerService {
       currentMonthPaid,
       prevMonthOutstanding,
       currentOutstanding: customer.financialBalance,
+      deductsIncomeTax: customer.deductsIncomeTax,
     };
   }
 }

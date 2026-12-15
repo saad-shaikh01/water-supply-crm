@@ -87,6 +87,7 @@ import {
   SHEET_CASH_RELOAD_INCLUDE,
 } from './sheet-cash.util';
 import { assertOwnedStorageKey, assertOwnedStorageKeys } from '../../common/storage/storage-key.util';
+import { assertTaxAllowed, formatPaidAmount } from '../transaction/tax-deduction.util';
 
 const AUTO_GENERATE_CRON = '5 0 * * *'; // 00:05 AM, evaluated in AUTO_GENERATE_TZ
 const AUTO_GENERATE_TZ = 'Asia/Karachi';
@@ -555,7 +556,7 @@ export class DailySheetService implements OnModuleInit {
     const item = await this.prisma.dailySheetItem.findUnique({
       where: { id: itemId },
       include: {
-        customer: { select: { name: true, customerCode: true, phoneNumber: true, paymentType: true, isBillingExempt: true, financialBalance: true, customPrices: { select: { productId: true, customPrice: true } } } },
+        customer: { select: { name: true, customerCode: true, phoneNumber: true, paymentType: true, isBillingExempt: true, deductsIncomeTax: true, financialBalance: true, customPrices: { select: { productId: true, customPrice: true } } } },
         product: { select: { name: true, basePrice: true } },
         dailySheet: { select: { vendorId: true, date: true, isClosed: true, vendor: { select: { name: true, depositsEnabled: true } }, van: { select: { plateNumber: true } } } },
       },
@@ -635,6 +636,11 @@ export class DailySheetService implements OnModuleInit {
       );
     }
 
+    // Income tax withheld by the customer. Omitted keeps what this stop already
+    // recorded; it counts towards the collection policies like cash does.
+    const taxDeducted = dto.taxDeducted ?? item.taxDeducted ?? 0;
+    if (taxDeducted > (item.taxDeducted ?? 0)) assertTaxAllowed(item.customer, taxDeducted);
+
     // Monthly Customer Collection Policy — minimum-collection gate. Runs before
     // any transaction/ledger write and never alters how cash is applied once
     // accepted (docs/features/monthly-customer-collection-policy.md §6.3).
@@ -650,14 +656,14 @@ export class DailySheetService implements OnModuleInit {
         // Back out this item's own previously saved cash (resubmit correctness).
         // Safe unconditionally: a first-time submission's saved cashCollected is 0.
         const remainingPreviousOutstanding = Math.max(
-          prevMonthOutstanding - (currentMonthPaid - item.cashCollected),
+          prevMonthOutstanding - (currentMonthPaid - item.cashCollected - (item.taxDeducted ?? 0)),
           0,
         );
         const policyResult = evaluateCollectionPolicy(policy, {
           paymentType: item.customer.paymentType,
           isBillingExempt: item.customer.isBillingExempt,
           remainingPreviousOutstanding,
-          cashCollected: dto.cashCollected,
+          cashCollected: dto.cashCollected + taxDeducted,
         });
 
         if (policyResult.applies && !policyResult.satisfied) {
@@ -758,7 +764,7 @@ export class DailySheetService implements OnModuleInit {
           isBillingExempt: item.customer.isBillingExempt,
           currentBalance,
           chargeAmount,
-          cashCollected: dto.cashCollected,
+          cashCollected: dto.cashCollected + taxDeducted,
         });
 
         if (cashPolicyResult.applies && !cashPolicyResult.satisfied) {
@@ -816,6 +822,10 @@ export class DailySheetService implements OnModuleInit {
           emptyReceived: dto.emptyReceived,
           filledReceived: dto.filledReceived,
           cashCollected: dto.cashCollected,
+          taxDeducted:
+            resolvedStatus === DeliveryStatus.COMPLETED || resolvedStatus === DeliveryStatus.EMPTY_ONLY
+              ? taxDeducted
+              : 0,
           reason: dto.reason,
           failureCategory: dto.failureCategory,
           photoKey: dto.photoKey,
@@ -875,6 +885,7 @@ export class DailySheetService implements OnModuleInit {
               emptyReceived: 0,
               filledReceived: 0,
               cashCollected: 0,
+              taxDeducted: 0,
               pricePerBottle: item.pricePerBottle,
               ...(item.isCorrection ? { occurredAt: item.dailySheet.date } : {}),
             },
@@ -903,6 +914,7 @@ export class DailySheetService implements OnModuleInit {
           emptyReceived: dto.emptyReceived,
           filledReceived: dto.filledReceived,
           cashCollected: dto.cashCollected,
+          taxDeducted,
           pricePerBottle: price,
           // A correction entry's ledger rows stay dated to the sheet, even when
           // edited later — mirrors addCorrectionItem. Normal deliveries keep
@@ -965,7 +977,7 @@ export class DailySheetService implements OnModuleInit {
           action: 'DELIVERY_SUBMIT',
           entity: 'DailySheetItem',
           entityId: itemId,
-          changes: { after: { status: resolvedStatus, filledDropped: dto.filledDropped, emptyReceived: dto.emptyReceived } },
+          changes: { after: { status: resolvedStatus, filledDropped: dto.filledDropped, emptyReceived: dto.emptyReceived, cashCollected: dto.cashCollected, taxDeducted } },
         });
       }
 
@@ -1016,6 +1028,7 @@ export class DailySheetService implements OnModuleInit {
             emptyReceived: dto.emptyReceived ?? 0,
             filledReceived: dto.filledReceived ?? 0,
             cashCollected: dto.cashCollected ?? 0,
+            ...(taxDeducted > 0 ? { taxDeducted } : {}),
             pricePerBottle: price,
             financialBalanceAfter: updatedCustomer?.financialBalance ?? 0,
             bottleBalanceAfter: updatedWallet?.balance ?? 0,
@@ -1039,7 +1052,7 @@ export class DailySheetService implements OnModuleInit {
                   bodyParams: [
                     item.customer.name,
                     String(dto.filledDropped ?? 0),
-                    String(dto.cashCollected ?? 0),
+                    formatPaidAmount(dto.cashCollected ?? 0, taxDeducted),
                     String(dto.emptyReceived ?? 0),
                     item.customer.customerCode,
                     receiptData.deliveryDate,
@@ -1255,6 +1268,7 @@ export class DailySheetService implements OnModuleInit {
                 emptyReceived: 0,
                 filledReceived: 0,
                 cashCollected: 0,
+                taxDeducted: 0,
                 pricePerBottle: priceRow?.pricePerBottle ?? 0,
                 // forwarded for parity with submitDelivery / addCorrectionItem;
                 // the recreated zero row is deleted below, so this has no
@@ -1348,6 +1362,7 @@ export class DailySheetService implements OnModuleInit {
           emptyReceived: item.emptyReceived,
           filledReceived: item.filledReceived,
           cashCollected: item.cashCollected,
+          taxDeducted: item.taxDeducted,
         },
         after: {
           status: 'VOIDED',
@@ -1416,7 +1431,7 @@ export class DailySheetService implements OnModuleInit {
       where: { id: itemId },
       include: {
         dailySheet: { select: { vendorId: true, isClosed: true, date: true } },
-        customer: { select: { id: true, isBillingExempt: true } },
+        customer: { select: { id: true, isBillingExempt: true, deductsIncomeTax: true } },
         product: { select: { id: true } },
       },
     });
@@ -1445,6 +1460,9 @@ export class DailySheetService implements OnModuleInit {
     // filled becomes EMPTY_ONLY, and a correction back up to >0 becomes COMPLETED.
     const resolvedStatus =
       dto.filledDropped === 0 ? DeliveryStatus.EMPTY_ONLY : DeliveryStatus.COMPLETED;
+
+    const taxDeducted = dto.taxDeducted ?? item.taxDeducted ?? 0;
+    if (taxDeducted > (item.taxDeducted ?? 0)) assertTaxAllowed(item.customer, taxDeducted);
 
     let tripReconcile: TripReconcileResult | null = null;
 
@@ -1480,6 +1498,7 @@ export class DailySheetService implements OnModuleInit {
             emptyReceived: dto.emptyReceived,
             filledReceived: dto.filledReceived,
             cashCollected: dto.cashCollected,
+            taxDeducted,
             pricePerBottle: price,
             // Post the adjusted rows on the original delivery day, like
             // addCorrectionItem — statement / analytics / portal stay on that date.
@@ -1517,6 +1536,7 @@ export class DailySheetService implements OnModuleInit {
           emptyReceived: dto.emptyReceived,
           filledReceived: dto.filledReceived,
           cashCollected: dto.cashCollected,
+          taxDeducted,
           pricePerBottle: price,
           status: resolvedStatus,
           isCorrection: true,
@@ -1572,6 +1592,7 @@ export class DailySheetService implements OnModuleInit {
           emptyReceived: item.emptyReceived,
           filledReceived: item.filledReceived,
           cashCollected: item.cashCollected,
+          taxDeducted: item.taxDeducted,
           pricePerBottle: item.pricePerBottle,
         },
         after: {
@@ -1579,6 +1600,7 @@ export class DailySheetService implements OnModuleInit {
           emptyReceived: dto.emptyReceived,
           filledReceived: dto.filledReceived,
           cashCollected: dto.cashCollected,
+          taxDeducted,
           pricePerBottle: price,
           correctionNote: dto.correctionNote,
         },
@@ -2546,7 +2568,7 @@ export class DailySheetService implements OnModuleInit {
     id: true, name: true, customerCode: true,
     address: true, floor: true, nearbyLandmark: true,
     deliveryInstructions: true, latitude: true, longitude: true,
-    phoneNumber: true, paymentType: true, isBillingExempt: true, financialBalance: true,
+    phoneNumber: true, paymentType: true, isBillingExempt: true, deductsIncomeTax: true, financialBalance: true,
     wallets: {
       select: { productId: true, balance: true, product: { select: { name: true } } },
     },
@@ -3217,8 +3239,11 @@ export class DailySheetService implements OnModuleInit {
 
     // Leave the delivery pending when the admin only picked a customer and left
     // Drop, Empty, and Cash all blank — the driver still needs to complete it.
+    const taxDeducted = dto.taxDeducted ?? 0;
+    assertTaxAllowed(customer, taxDeducted);
+
     const hasDeliveryValues =
-      dto.filledDropped > 0 || dto.emptyReceived > 0 || dto.filledReceived > 0 || dto.cashCollected > 0;
+      dto.filledDropped > 0 || dto.emptyReceived > 0 || dto.filledReceived > 0 || dto.cashCollected > 0 || taxDeducted > 0;
     const resolvedStatus = hasDeliveryValues ? DeliveryStatus.COMPLETED : DeliveryStatus.PENDING;
 
     const result = await this.prisma.$transaction(async (tx) => {
@@ -3240,6 +3265,7 @@ export class DailySheetService implements OnModuleInit {
           emptyReceived: dto.emptyReceived,
           filledReceived: dto.filledReceived,
           cashCollected: dto.cashCollected,
+          taxDeducted,
           pricePerBottle: price,
           deliveredAt: hasDeliveryValues ? new Date() : null,
           // Mirrors deliveredAt here: a values-carrying ad-hoc entry is recorded
@@ -3260,6 +3286,7 @@ export class DailySheetService implements OnModuleInit {
           emptyReceived: dto.emptyReceived,
           filledReceived: dto.filledReceived,
           cashCollected: dto.cashCollected,
+          taxDeducted,
           pricePerBottle: price,
         }, tx);
       }
@@ -3332,6 +3359,9 @@ export class DailySheetService implements OnModuleInit {
             ? customPrice.customPrice
             : product.basePrice;
 
+    const taxDeducted = dto.taxDeducted ?? 0;
+    assertTaxAllowed(customer, taxDeducted);
+
     const sequence = sheet._count.items + 1;
     const now = new Date();
 
@@ -3355,6 +3385,7 @@ export class DailySheetService implements OnModuleInit {
           emptyReceived: dto.emptyReceived,
           filledReceived: dto.filledReceived,
           cashCollected: dto.cashCollected,
+          taxDeducted,
           pricePerBottle: price,
           deliveredAt: sheet.date,
           // Retroactive entry on a closed sheet — anchor it to that sheet's day
@@ -3377,6 +3408,7 @@ export class DailySheetService implements OnModuleInit {
         emptyReceived: dto.emptyReceived,
         filledReceived: dto.filledReceived,
         cashCollected: dto.cashCollected,
+        taxDeducted,
         pricePerBottle: price,
         // Post the ledger entries on the sheet's date, not today, so the missed
         // delivery shows on the day it happened (statement / analytics / portal).
@@ -3564,10 +3596,13 @@ export class DailySheetService implements OnModuleInit {
         phoneNumber: true,
         paymentType: true,
         isBillingExempt: true,
+        deductsIncomeTax: true,
         customPrices: { select: { productId: true, customPrice: true } },
       },
     });
     if (!customer) throw new NotFoundException('Customer not found');
+    const taxDeducted = dto.taxDeducted ?? 0;
+    assertTaxAllowed(customer, taxDeducted);
 
     const product = await this.prisma.product.findFirst({
       where: { id: dto.productId, vendorId },
@@ -3616,6 +3651,7 @@ export class DailySheetService implements OnModuleInit {
           emptyReceived,
           filledReceived,
           cashCollected,
+          taxDeducted,
           pricePerBottle: price,
           deliveredAt: stamp,
           recordedAt: stamp,
@@ -3655,6 +3691,7 @@ export class DailySheetService implements OnModuleInit {
           emptyReceived,
           filledReceived,
           cashCollected,
+          taxDeducted,
           pricePerBottle: price,
           ...(dateAnchored ? { occurredAt: dateOnly } : {}),
         },
@@ -6014,6 +6051,7 @@ export class DailySheetService implements OnModuleInit {
         emptyReceived: true,
         filledReceived: true,
         cashCollected: true,
+        taxDeducted: true,
         pricePerBottle: true,
         bottleBalanceAfter: true,
         financialBalanceAfter: true,
@@ -6042,7 +6080,7 @@ export class DailySheetService implements OnModuleInit {
   ) {
     const customer = await this.prisma.customer.findFirst({
       where: { id: customerId, vendorId },
-      select: { financialBalance: true },
+      select: { financialBalance: true, deductsIncomeTax: true },
     });
     if (!customer) throw new NotFoundException('Customer not found');
 
@@ -6061,7 +6099,7 @@ export class DailySheetService implements OnModuleInit {
       where: {
         customerId,
         vendorId,
-        type: 'PAYMENT',
+        type: { in: ['PAYMENT', 'TAX_DEDUCTION'] },
         createdAt: { gte: curMonthStart, lt: nextMonthStart },
       },
       _sum: { amount: true },
@@ -6082,6 +6120,7 @@ export class DailySheetService implements OnModuleInit {
       currentMonthPaid,
       prevMonthOutstanding,
       currentOutstanding: customer.financialBalance,
+      deductsIncomeTax: customer.deductsIncomeTax,
     };
   }
 
@@ -6168,6 +6207,7 @@ export class DailySheetService implements OnModuleInit {
         emptyReceived: item.emptyReceived,
         filledReceived: item.filledReceived,
         cashCollected: item.cashCollected,
+        ...(item.taxDeducted > 0 ? { taxDeducted: item.taxDeducted } : {}),
         pricePerBottle: item.pricePerBottle,
         financialBalanceAfter: item.financialBalanceAfter ?? 0,
         bottleBalanceAfter: item.bottleBalanceAfter ?? 0,
@@ -6387,7 +6427,7 @@ export class DailySheetService implements OnModuleInit {
         where: {
           customerId,
           vendorId,
-          type: 'PAYMENT',
+          type: { in: ['PAYMENT', 'TAX_DEDUCTION'] },
           createdAt: snapshot ? { gte: curMonthStart } : { gte: curMonthStart, lt: nextMonthStart },
           ...upToSnapshot,
         },
@@ -6421,7 +6461,7 @@ export class DailySheetService implements OnModuleInit {
         _sum: { amount: true },
       }),
       this.prisma.transaction.aggregate({
-        where: { customerId, vendorId, type: 'PAYMENT', createdAt: { gte: curMonthStart, lt: nextMonthStart } },
+        where: { customerId, vendorId, type: { in: ['PAYMENT', 'TAX_DEDUCTION'] }, createdAt: { gte: curMonthStart, lt: nextMonthStart } },
         _sum: { amount: true },
       }),
     ]);
@@ -6442,7 +6482,7 @@ export class DailySheetService implements OnModuleInit {
    * independent of `ledger.service.ts`, which must not be touched by this feature.
    */
   private async getPriorLedgerEffect(itemId: string): Promise<number> {
-    const [delivery, payment] = await Promise.all([
+    const [delivery, payment, tax] = await Promise.all([
       this.prisma.transaction.findFirst({
         where: { dailySheetItemId: itemId, type: TransactionType.DELIVERY },
         select: { amount: true },
@@ -6451,7 +6491,11 @@ export class DailySheetService implements OnModuleInit {
         where: { dailySheetItemId: itemId, type: TransactionType.PAYMENT },
         select: { amount: true },
       }),
+      this.prisma.transaction.findFirst({
+        where: { dailySheetItemId: itemId, type: TransactionType.TAX_DEDUCTION },
+        select: { amount: true },
+      }),
     ]);
-    return (delivery?.amount ?? 0) + (payment?.amount ?? 0);
+    return (delivery?.amount ?? 0) + (payment?.amount ?? 0) + (tax?.amount ?? 0);
   }
 }

@@ -113,6 +113,7 @@ enum TransactionType {
   LOAD_OUT
   CHECK_IN
   HISTORICAL // imported pre-CRM history (Data Import, statement-only mode) - excluded from every revenue consumer by type
+  TAX_DEDUCTION // income tax withheld by the customer - settles the balance like a payment, but is NOT cash or revenue
 }
 
 // How a PAYMENT transaction's money physically arrived. Set on manually
@@ -835,6 +836,8 @@ model Customer {
   paymentType      PaymentType @default(CASH)
   isActive         Boolean     @default(true)
   isBillingExempt  Boolean     @default(false)
+  // Customer withholds income tax from our bill - enables the "tax deducted" field when recording a payment
+  deductsIncomeTax Boolean     @default(false)
   financialBalance Float       @default(0) // Current outstanding amount (running balance)
 
   wallets                  BottleWallet[]
@@ -1306,6 +1309,7 @@ model DailySheetItem {
   // (reduces the bottle wallet, no charge) but tracked as its own count.
   filledReceived        Int    @default(0)
   cashCollected         Float  @default(0)
+  taxDeducted           Float  @default(0) // income tax withheld at this stop (mirrors the TAX_DEDUCTION ledger row)
   pricePerBottle        Float  @default(0)
   bottleBalanceAfter    Int?
   financialBalanceAfter Float?
@@ -1508,6 +1512,11 @@ model Transaction {
   // customer portal returns raw Transaction rows, so staff-only detail (title,
   // internal note, ...) lives on the adjustment document, never here.
   adjustmentId String?                      @unique
+
+  // Set ONLY on a TAX_DEDUCTION row recorded together with a manual PAYMENT (1:1).
+  taxForTransactionId String?      @unique
+  taxForTransaction   Transaction? @relation("PaymentTaxDeduction", fields: [taxForTransactionId], references: [id], onDelete: Cascade)
+  taxDeduction        Transaction? @relation("PaymentTaxDeduction")
   adjustment   CustomerFinancialAdjustment? @relation(fields: [adjustmentId], references: [id], onDelete: Restrict)
 
   bottleCount    Int? // NET change to wallet (filledDropped - emptyReceived - filledReceived)

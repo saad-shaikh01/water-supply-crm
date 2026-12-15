@@ -25,6 +25,8 @@ const emptyForm = {
   emptyReceived: undefined as number | undefined,
   filledReceived: undefined as number | undefined,
   cashCollected: undefined as number | undefined,
+  taxDeducted: undefined as number | undefined,
+  deductsIncomeTax: false,
   correctionNote: '',
 };
 
@@ -77,7 +79,7 @@ export function CorrectionEntryDialog({ open, onClose, sheetId }: CorrectionEntr
     enabled: debouncedQuery.length >= 1,
   });
 
-  const searchResults: { id: string; name: string; customerCode?: string }[] =
+  const searchResults: { id: string; name: string; customerCode?: string; deductsIncomeTax?: boolean }[] =
     (customerSearchData as any)?.data ?? (customerSearchData as any)?.items ?? [];
 
   const { data: productsData } = useQuery({
@@ -96,8 +98,14 @@ export function CorrectionEntryDialog({ open, onClose, sheetId }: CorrectionEntr
     }
   }, [products, form.productId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleSelectCustomer = (customer: { id: string; name: string }) => {
-    setForm((p) => ({ ...p, customerId: customer.id, customerName: customer.name }));
+  const handleSelectCustomer = (customer: { id: string; name: string; deductsIncomeTax?: boolean }) => {
+    setForm((p) => ({
+      ...p,
+      customerId: customer.id,
+      customerName: customer.name,
+      deductsIncomeTax: !!customer.deductsIncomeTax,
+      taxDeducted: undefined,
+    }));
     setSearchQuery(customer.name);
     setShowDropdown(false);
   };
@@ -111,6 +119,7 @@ export function CorrectionEntryDialog({ open, onClose, sheetId }: CorrectionEntr
       emptyReceived: form.emptyReceived ?? 0,
       filledReceived: form.filledReceived ?? 0,
       cashCollected: form.cashCollected ?? 0,
+      ...(form.deductsIncomeTax ? { taxDeducted: form.taxDeducted ?? 0 } : {}),
       correctionNote: form.correctionNote.trim(),
     }, { onSuccess: onClose });
   };
@@ -150,7 +159,7 @@ export function CorrectionEntryDialog({ open, onClose, sheetId }: CorrectionEntr
                 value={searchQuery}
                 onChange={(e) => {
                   setSearchQuery(e.target.value);
-                  setForm((p) => ({ ...p, customerId: '', customerName: '' }));
+                  setForm((p) => ({ ...p, customerId: '', customerName: '', deductsIncomeTax: false, taxDeducted: undefined }));
                   setShowDropdown(true);
                 }}
                 onFocus={() => {
@@ -251,6 +260,18 @@ export function CorrectionEntryDialog({ open, onClose, sheetId }: CorrectionEntr
                 className="font-mono font-bold"
               />
             </div>
+            {form.deductsIncomeTax && (
+              <div className="space-y-2">
+                <Label className="font-bold text-xs uppercase tracking-widest text-muted-foreground">Income Tax Deducted (₨)</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  value={form.taxDeducted ?? ''}
+                  onChange={(e) => setForm((p) => ({ ...p, taxDeducted: e.target.value === '' ? undefined : Number(e.target.value) }))}
+                  className="font-mono font-bold"
+                />
+              </div>
+            )}
           </div>
 
           {/* Correction Reason */}

@@ -102,6 +102,7 @@ export function buildReceiptBlocks(data: ReceiptPrintData, branding: ReceiptPrin
     divider,
     row('Delivery Amount', formatRupees(data.deliveryAmount), true),
     row('Cash Collected', formatRupees(data.cashCollected), true),
+    ...(data.taxDeducted ? [row('Income Tax Deducted', formatRupees(data.taxDeducted), true)] : []),
     ...(previous != null
       ? [row(previous < 0 ? 'Prev. Month Advance' : 'Prev. Month Due', formatRupees(Math.abs(previous)))]
       : []),

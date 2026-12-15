@@ -61,6 +61,7 @@ const EMPTY_DEFAULTS: CustomerInput = {
   deliverySchedule: [],
   paymentType: 'CASH',
   isBillingExempt: false,
+  deductsIncomeTax: false,
   defaultProductId: undefined,
   defaultPrice: undefined,
 };
@@ -153,6 +154,7 @@ export function CustomerForm({ open, onOpenChange, customer }: CustomerFormProps
         })),
         paymentType: (customer.paymentType as 'MONTHLY' | 'CASH') ?? 'CASH',
         isBillingExempt: Boolean(customer.isBillingExempt),
+        deductsIncomeTax: Boolean(customer.deductsIncomeTax),
         latitude: customer.latitude ? Number(customer.latitude) : undefined,
         longitude: customer.longitude ? Number(customer.longitude) : undefined,
       });
@@ -572,6 +574,36 @@ export function CustomerForm({ open, onOpenChange, customer }: CustomerFormProps
               </p>
               <p className="text-[11px] text-muted-foreground mt-0.5">
                 Deliveries will be recorded but no charges applied. Bottle wallet still tracked.
+              </p>
+            </div>
+          </button>
+
+          {/* ── Income Tax Toggle ──────────────────────── */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={!!watch('deductsIncomeTax')}
+            onClick={() => setValue('deductsIncomeTax', !watch('deductsIncomeTax'), { shouldValidate: true })}
+            className={cn(
+              'w-full flex items-center gap-3 rounded-xl border p-3.5 transition-all text-left',
+              watch('deductsIncomeTax')
+                ? 'border-primary/40 bg-primary/10'
+                : 'border-border/40 bg-accent/10 hover:border-border/60'
+            )}
+          >
+            <div className={cn(
+              'relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 transition-colors',
+              watch('deductsIncomeTax') ? 'bg-primary border-primary' : 'bg-muted border-muted-foreground/30'
+            )}>
+              <span className={cn(
+                'pointer-events-none block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200',
+                watch('deductsIncomeTax') ? 'translate-x-4' : 'translate-x-0'
+              )} />
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-semibold text-foreground">Deducts Income Tax</p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Customer withholds income tax from the bill. Payments get a separate &quot;tax deducted&quot; field.
               </p>
             </div>
           </button>

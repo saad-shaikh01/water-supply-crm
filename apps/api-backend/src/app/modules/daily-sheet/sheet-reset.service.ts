@@ -37,7 +37,11 @@ type Db = Prisma.TransactionClient | PrismaService;
 // Prisma's 5s interactive-transaction default on a busy sheet.
 const TX_OPTIONS = { maxWait: 10_000, timeout: 120_000 };
 
-const LEDGER_TYPES: TransactionType[] = [TransactionType.DELIVERY, TransactionType.PAYMENT];
+const LEDGER_TYPES: TransactionType[] = [
+  TransactionType.DELIVERY,
+  TransactionType.PAYMENT,
+  TransactionType.TAX_DEDUCTION,
+];
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -118,6 +122,7 @@ export class SheetResetService {
             emptyReceived: 0,
             filledReceived: 0,
             cashCollected: 0,
+            taxDeducted: 0,
             pricePerBottle: 0,
           },
           tx,
@@ -178,6 +183,7 @@ export class SheetResetService {
         emptyReceived: 0,
         filledReceived: 0,
         cashCollected: 0,
+        taxDeducted: 0,
         pricePerBottle: 0,
         bottleBalanceAfter: null,
         financialBalanceAfter: null,
@@ -370,8 +376,9 @@ export class SheetResetService {
     for (const [itemId, rows] of rowsByItem) {
       const deliveries = rows.filter((r) => r.type === TransactionType.DELIVERY);
       const payments = rows.filter((r) => r.type === TransactionType.PAYMENT);
-      const other = rows.length - deliveries.length - payments.length;
-      if (other > 0 || deliveries.length !== 1 || payments.length > 1) {
+      const taxRows = rows.filter((r) => r.type === TransactionType.TAX_DEDUCTION);
+      const other = rows.length - deliveries.length - payments.length - taxRows.length;
+      if (other > 0 || deliveries.length !== 1 || payments.length > 1 || taxRows.length > 1) {
         blockers.push(
           `${nameOf.get(itemId)}: the ledger entries for this stop are not in the expected shape and cannot be reversed automatically.`,
         );

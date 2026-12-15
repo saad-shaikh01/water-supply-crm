@@ -13,6 +13,8 @@ export interface ReceiptPrintData {
   emptyReceived: number;
   filledReceived: number;
   cashCollected: number;
+  /** Set only when the customer withheld income tax at this delivery. */
+  taxDeducted?: number;
   pricePerBottle: number;
   /** (delivered − filled taken back) × price. */
   deliveryAmount: number;

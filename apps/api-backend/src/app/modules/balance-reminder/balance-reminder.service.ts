@@ -612,7 +612,7 @@ export class BalanceReminderService implements OnModuleInit, OnModuleDestroy {
 
     let candidate: AudienceCandidate | undefined;
     let message: BuiltMessage;
-    let figures: { invoiceAmount: number; paymentReceived: number; outstanding: number; currentBalance: number } | undefined;
+    let figures: { invoiceAmount: number; paymentReceived: number; taxDeducted?: number; outstanding: number; currentBalance: number } | undefined;
     let switchType: NotificationType = NotificationType.MONTHLY_STATEMENT;
 
     if (kind === ReminderSendKind.WARNING) {
@@ -1149,7 +1149,7 @@ export class BalanceReminderService implements OnModuleInit, OnModuleDestroy {
     const [paymentRows, activityRows] = await Promise.all([
       this.prisma.transaction.groupBy({
         by: ['customerId'],
-        where: { customerId: { in: ids }, vendorId, type: TransactionType.PAYMENT, createdAt: { gte: curMonthStart } },
+        where: { customerId: { in: ids }, vendorId, type: { in: [TransactionType.PAYMENT, TransactionType.TAX_DEDUCTION] }, createdAt: { gte: curMonthStart } },
         _sum: { amount: true },
       }),
       this.prisma.transaction.groupBy({
@@ -1252,7 +1252,7 @@ export class BalanceReminderService implements OnModuleInit, OnModuleDestroy {
     vendorId: string,
     customer: { id: string; financialBalance: number; paymentType?: string; lastStatementSentAt?: Date | null },
     month: string,
-  ): Promise<{ invoiceAmount: number; paymentReceived: number; outstanding: number; currentBalance: number }> {
+  ): Promise<{ invoiceAmount: number; paymentReceived: number; taxDeducted?: number; outstanding: number; currentBalance: number }> {
     if (customer.paymentType === 'CASH') {
       const due = Math.max(0, customer.financialBalance);
       return { invoiceAmount: due, paymentReceived: 0, outstanding: due, currentBalance: customer.financialBalance };
@@ -1267,18 +1267,22 @@ export class BalanceReminderService implements OnModuleInit, OnModuleDestroy {
     });
     let sinceActivity = 0;
     let paymentActivity = 0;
+    let taxActivity = 0;
     for (const t of txs) {
       const amount = t.amount ?? 0;
       sinceActivity += amount;
       if (t.type === 'PAYMENT' || t.type === 'COLLECTION') paymentActivity += amount;
+      if (t.type === 'TAX_DEDUCTION') taxActivity += amount;
     }
 
     const invoiceAmount = Math.max(0, customer.financialBalance - sinceActivity);
     const paymentReceived = Math.max(0, -paymentActivity);
+    const taxDeducted = Math.max(0, -taxActivity);
     return {
       invoiceAmount,
       paymentReceived,
-      outstanding: Math.max(0, invoiceAmount - paymentReceived),
+      ...(taxDeducted > 0 ? { taxDeducted } : {}),
+      outstanding: Math.max(0, invoiceAmount - paymentReceived - taxDeducted),
       currentBalance: customer.financialBalance,
     };
   }

@@ -356,6 +356,8 @@ export function DeliveryRecordForm({
       emptyReceived: item.emptyReceived > 0 ? item.emptyReceived : undefined,
       filledReceived: item.filledReceived > 0 ? item.filledReceived : undefined,
       cashCollected: suggestedCash,
+      // Never suggested: only what was actually recorded before.
+      taxDeducted: item.taxDeducted ? item.taxDeducted : undefined,
     });
     setShowFilledReceived(item.filledReceived > 0);
 
@@ -395,7 +397,7 @@ export function DeliveryRecordForm({
   useEffect(() => {
     setServerViolation(null);
     setCashServerViolation(null);
-  }, [itemForm.cashCollected, deliveryMode]);
+  }, [itemForm.cashCollected, itemForm.taxDeducted, deliveryMode]);
 
   // Amount owed for this delivery — auto-calculated from drop count and the customer's
   // rate, net of any filled bottles taken back (they were charged for those when
@@ -418,9 +420,16 @@ export function DeliveryRecordForm({
   const savedCash = isFirstRecord ? 0 : item.cashCollected;
   const draftCharge = deliveryMode === 'delivered' ? amountDue : 0;
   const draftCash = deliveryMode === 'delivered' ? (itemForm.cashCollected ?? 0) : 0;
-  const livePaidThisMonth = (finSummary?.currentMonthPaid ?? 0) - savedCash + draftCash;
+  // Withheld income tax settles the balance (and counts towards the collection
+  // policies) exactly like cash, though it is never cash in hand.
+  const showTaxField = !!item.customer?.deductsIncomeTax || (item.taxDeducted ?? 0) > 0;
+  const savedPaid = savedCash + (isFirstRecord ? 0 : (item.taxDeducted ?? 0));
+  const draftTax = deliveryMode === 'delivered' ? (itemForm.taxDeducted ?? 0) : 0;
+  const draftPaid = draftCash + draftTax;
+  const settledNow = (itemForm.cashCollected ?? 0) + (itemForm.taxDeducted ?? 0);
+  const livePaidThisMonth = (finSummary?.currentMonthPaid ?? 0) - savedPaid + draftPaid;
   const liveCurrentOutstanding =
-    (finSummary?.currentOutstanding ?? 0) - (savedCharge - savedCash) + (draftCharge - draftCash);
+    (finSummary?.currentOutstanding ?? 0) - (savedCharge - savedPaid) + (draftCharge - draftPaid);
   // Remaining balance carried over from before this month, reduced by payments made
   // this month (incl. the cash being entered now), floored at 0.
   // Used ONLY for the Prev Month Outstanding StatBox / live financial preview below —
@@ -438,7 +447,7 @@ export function DeliveryRecordForm({
   // This mirrors daily-sheet.service.ts's getRemainingPrevOutstanding +
   // `prevMonthOutstanding - (currentMonthPaid - item.cashCollected)` exactly.
   const remainingForPolicyCheck = Math.max(
-    (finSummary?.prevMonthOutstanding ?? 0) - ((finSummary?.currentMonthPaid ?? 0) - savedCash),
+    (finSummary?.prevMonthOutstanding ?? 0) - ((finSummary?.currentMonthPaid ?? 0) - savedPaid),
     0,
   );
 
@@ -449,7 +458,7 @@ export function DeliveryRecordForm({
   // (docs/features/cash-customer-collection-policy.md §4.9). Deliberately NOT
   // liveCurrentOutstanding, which already subtracts draftCash — feeding that in
   // would reproduce the exact parity bug the monthly evaluator mirror had (§10).
-  const preDeliveryBalanceForCashPolicy = (finSummary?.currentOutstanding ?? 0) - (savedCharge - savedCash);
+  const preDeliveryBalanceForCashPolicy = (finSummary?.currentOutstanding ?? 0) - (savedCharge - savedPaid);
 
   // Collection Policy — real-time mirror of the backend evaluator
   // (docs/features/monthly-customer-collection-policy.md §7.2). Derived state only,
@@ -466,7 +475,7 @@ export function DeliveryRecordForm({
         paymentType: item.customer?.paymentType,
         isBillingExempt,
         remainingPreviousOutstanding: remainingForPolicyCheck,
-        cashCollected: itemForm.cashCollected ?? 0,
+        cashCollected: settledNow,
       })
     : null;
   const monthlyLocalViolation = policyResult?.applies && !policyResult.satisfied ? policyResult : null;
@@ -480,7 +489,7 @@ export function DeliveryRecordForm({
         isBillingExempt,
         currentBalance: preDeliveryBalanceForCashPolicy,
         chargeAmount: draftCharge,
-        cashCollected: itemForm.cashCollected ?? 0,
+        cashCollected: settledNow,
       })
     : null;
   const cashLocalViolation = cashPolicyResult?.applies && !cashPolicyResult.satisfied ? cashPolicyResult : null;
@@ -518,6 +527,7 @@ export function DeliveryRecordForm({
           emptyReceived: itemForm.emptyReceived ?? 0,
           filledReceived: itemForm.filledReceived ?? 0,
           cashCollected: itemForm.cashCollected ?? 0,
+          ...(showTaxField ? { taxDeducted: itemForm.taxDeducted ?? 0 } : {}),
           forceResubmit: !isFirstRecord,
           // Customer Deposits — only sent when the collapsible is open, so a
           // vendor that never touched it never posts anything extra.
@@ -809,6 +819,20 @@ export function DeliveryRecordForm({
                   )}
                   readOnly={readOnly}
                 />
+                {showTaxField && (
+                  <div className="space-y-2 pt-1">
+                    <Label className="font-bold text-xs uppercase tracking-widest">Income Tax Deducted (₨)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      placeholder="Amount the customer withheld"
+                      value={itemForm.taxDeducted ?? ''}
+                      onChange={(e) => setItemForm((p) => ({ ...p, taxDeducted: e.target.value === '' ? undefined : Number(e.target.value) }))}
+                      className={cn('h-11 font-mono font-bold', readOnly && 'bg-muted/40 cursor-default')}
+                      readOnly={readOnly}
+                    />
+                  </div>
+                )}
                 {showPolicyViolation && violation && violation.kind === 'monthly' && (
                   <div className="rounded-2xl border border-destructive/40 bg-destructive/10 px-4 py-3 flex items-start gap-3 text-sm">
                     <span className="text-destructive mt-0.5">⚠</span>
@@ -856,7 +880,7 @@ export function DeliveryRecordForm({
                     <StatBox
                       label="Collect At Least"
                       value={cashPolicyResult?.requiredAmount ?? 0}
-                      tone={(itemForm.cashCollected ?? 0) >= (cashPolicyResult?.requiredAmount ?? 0) ? 'paid' : 'balance'}
+                      tone={settledNow >= (cashPolicyResult?.requiredAmount ?? 0) ? 'paid' : 'balance'}
                     />
                     <StatBox label="Tab After" value={liveCurrentOutstanding} tone="balance" />
                   </>

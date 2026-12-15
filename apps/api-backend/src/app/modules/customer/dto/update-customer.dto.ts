@@ -21,6 +21,11 @@ export class UpdateCustomerDto {
   @IsBoolean()
   isBillingExempt?: boolean;
 
+  /** Customer withholds income tax from our bill (enables the "tax deducted" field on payments). */
+  @IsOptional()
+  @IsBoolean()
+  deductsIncomeTax?: boolean;
+
   @IsOptional()
   @IsString()
   name?: string;

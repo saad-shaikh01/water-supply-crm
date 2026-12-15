@@ -48,6 +48,12 @@ export class RecordWalkInDeliveryDto {
   @Min(0)
   cashCollected?: number;
 
+  /** Income tax the customer withheld at this stop (settles the balance, not cash). */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  taxDeducted?: number;
+
   /**
    * The date the delivery happened (YYYY-MM-DD or ISO). Must be today or
    * earlier — future dates are rejected. A past date lands on (or lazily

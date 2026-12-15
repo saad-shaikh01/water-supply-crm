@@ -412,6 +412,11 @@ export function CustomerDetail({ customerId }: CustomerDetailProps) {
                 Free
               </Badge>
             )}
+            {customer.deductsIncomeTax && (
+              <Badge className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md border-none whitespace-nowrap bg-primary/10 text-primary">
+                Tax Deducts
+              </Badge>
+            )}
             <CustomerFlagIcons flags={customer.flags} variant="label" />
           </div>
           <p className="text-muted-foreground flex items-center gap-2 mt-1">
@@ -1169,6 +1174,24 @@ export function CustomerDetail({ customerId }: CustomerDetailProps) {
                               </table>
                             </div>
                           </div>
+
+                          {s.totals.totalTax > 0 && (
+                            <div className="mt-3 rounded-2xl border border-border/50 bg-muted/30 px-4 py-3 space-y-1 text-xs font-bold">
+                              {(s.periodOnly
+                                ? [
+                                    ['Total', s.totals.totalDue],
+                                    ['Less: Income Tax Deducted', s.totals.totalTax],
+                                    ['Net Payable', s.totals.totalDue - s.totals.totalTax],
+                                  ] as const
+                                : [['Income Tax Deducted (this period)', s.totals.totalTax]] as const
+                              ).map(([label, value]) => (
+                                <div key={label} className="flex justify-between gap-3">
+                                  <span>{label}</span>
+                                  <span className="font-mono">{fmtRs(value)}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
 
                           {totalPages > 1 && (
                             <div className="flex items-center justify-between gap-2 mt-3">

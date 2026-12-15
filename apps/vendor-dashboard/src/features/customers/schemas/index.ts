@@ -22,6 +22,7 @@ export const customerSchema = z.object({
   subGroupId: z.string().uuid().optional().or(z.literal('')),
   paymentType: z.enum(['MONTHLY', 'CASH']),
   isBillingExempt: z.boolean().optional(),
+  deductsIncomeTax: z.boolean().optional(),
 
   // Delivery schedule — each active day maps to a van + optional sequence
   deliverySchedule: z.array(z.object({

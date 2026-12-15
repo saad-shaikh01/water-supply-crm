@@ -106,6 +106,7 @@ export interface CustomerDetail {
   financialBalance: number;
   paymentType: PaymentTypeValue;
   isBillingExempt: boolean;
+  deductsIncomeTax?: boolean;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -253,6 +254,8 @@ export interface DeliveryItem {
     phoneNumber?: string | null;
     paymentType?: PaymentTypeValue;
     isBillingExempt?: boolean;
+    /** Customer withholds income tax — shows the "tax deducted" field when recording. */
+    deductsIncomeTax?: boolean;
     financialBalance?: number;
     previousMonthOutstanding?: number;
     /** Avg bottles dropped per delivery ÷ current bottle-wallet balance (×100,
@@ -278,6 +281,8 @@ export interface DeliveryItem {
   /** Already-filled bottles received back from the customer (account closing, excess stock return). */
   filledReceived: number;
   cashCollected: number;
+  /** Income tax the customer withheld at this stop. */
+  taxDeducted?: number;
   // Customer Deposits (owner-requested 2026-09-29) — a driver collecting/
   // returning a security deposit at this stop. Entirely separate from
   // cashCollected/filledDropped above (posted to CustomerDeposit, never
@@ -425,6 +430,7 @@ export interface CustomerDeliveryHistoryItem {
   emptyReceived: number;
   filledReceived: number;
   cashCollected: number;
+  taxDeducted?: number;
   pricePerBottle: number;
   bottleBalanceAfter: number | null;
   financialBalanceAfter: number | null;

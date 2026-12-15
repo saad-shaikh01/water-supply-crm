@@ -24,6 +24,8 @@ export function EditClosedDeliveryDialog({ open, onClose, sheetId, item }: EditC
   const [filledReceived, setFilledReceived] = useState('');
   const [cashCollected, setCashCollected] = useState('');
   const [priceOverride, setPriceOverride] = useState('');
+  const [taxDeducted, setTaxDeducted] = useState('');
+  const showTax = !!item?.customer?.deductsIncomeTax || (item?.taxDeducted ?? 0) > 0;
   const [note, setNote] = useState('');
 
   // Reset form state (pre-filled from the item) whenever the dialog opens.
@@ -34,6 +36,7 @@ export function EditClosedDeliveryDialog({ open, onClose, sheetId, item }: EditC
       setFilledReceived(String(item.filledReceived ?? 0));
       setCashCollected(String(item.cashCollected ?? 0));
       setPriceOverride('');
+      setTaxDeducted(item.taxDeducted ? String(item.taxDeducted) : '');
       setNote('');
     }
   }, [open, item]);
@@ -43,7 +46,8 @@ export function EditClosedDeliveryDialog({ open, onClose, sheetId, item }: EditC
     (v) => v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0,
   );
   const priceValid = priceOverride === '' || (Number.isFinite(Number(priceOverride)) && Number(priceOverride) >= 0);
-  const isValid = noteValid && numbersValid && priceValid;
+  const taxValid = taxDeducted === '' || (Number.isFinite(Number(taxDeducted)) && Number(taxDeducted) >= 0);
+  const isValid = noteValid && numbersValid && priceValid && taxValid;
 
   const handleSubmit = () => {
     if (!item || !isValid) return;
@@ -54,6 +58,7 @@ export function EditClosedDeliveryDialog({ open, onClose, sheetId, item }: EditC
         emptyReceived: Number(emptyReceived),
         filledReceived: Number(filledReceived),
         cashCollected: Number(cashCollected),
+        ...(showTax ? { taxDeducted: Number(taxDeducted || 0) } : {}),
         priceOverride: priceOverride === '' ? undefined : Number(priceOverride),
         correctionNote: note.trim(),
       },
@@ -119,6 +124,7 @@ export function EditClosedDeliveryDialog({ open, onClose, sheetId, item }: EditC
                 {numberField('Empty received', emptyReceived, setEmptyReceived)}
                 {numberField('Filled received', filledReceived, setFilledReceived)}
                 {numberField('Cash collected', cashCollected, setCashCollected)}
+                {showTax && numberField('Income tax deducted', taxDeducted, setTaxDeducted)}
               </div>
 
               {/* Price override */}

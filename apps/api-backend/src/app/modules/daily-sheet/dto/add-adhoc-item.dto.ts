@@ -23,6 +23,12 @@ export class AddAdhocItemDto {
   @Min(0)
   cashCollected!: number;
 
+  /** Income tax the customer withheld at this stop (settles the balance, not cash). */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  taxDeducted?: number;
+
   @IsOptional()
   @IsNumber()
   @Min(0)

@@ -24,6 +24,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import type { AuthUser } from '@water-supply-crm/types';
 import { NotificationService } from '../notifications/notification.service';
 import { CloudTemplateNames } from '../whatsapp/templates/cloud-template-names';
+import { formatPaidAmount } from './tax-deduction.util';
 
 @Controller('transactions')
 export class TransactionController {
@@ -68,7 +69,7 @@ export class TransactionController {
           [
             transaction.customer.name,
             transaction.customer.customerCode,
-            String(dto.amount),
+            formatPaidAmount(dto.amount, dto.taxDeducted),
             newBalance.toFixed(2),
           ],
           `ntf-payment-recorded-${transaction.id}-wa`,
