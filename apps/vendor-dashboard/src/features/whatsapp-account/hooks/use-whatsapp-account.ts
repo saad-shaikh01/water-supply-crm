@@ -90,7 +90,7 @@ export const useSaveWhatsAppSettings = (vendorId?: string) => {
     onSuccess: () => {
       refresh();
       qc.invalidateQueries({ queryKey: [KEY, 'templates', vendorId ?? 'self'] });
-      toast.success('Template naming saved');
+      toast.success('Template suffix saved');
     },
     onError: (e) => toast.error(waErrorOf(e, 'Could not save')),
   });
@@ -106,7 +106,7 @@ export const usePlatformWhatsAppAccounts = (enabled: boolean) =>
 export const useLinkWhatsApp = (vendorId: string) => {
   const refresh = useRefreshing(vendorId);
   return useMutation({
-    mutationFn: (accountId: string) => whatsAppAccountApi.link(vendorId, accountId).then((r) => r.data),
+    mutationFn: (v: { accountId: string; templateSuffix?: string | null }) => whatsAppAccountApi.link(vendorId, v.accountId, v.templateSuffix).then((r) => r.data),
     onSuccess: () => {
       refresh();
       toast.success('Vendor now uses the selected WhatsApp number');

@@ -3,6 +3,8 @@ import { apiClient } from '@water-supply-crm/data-access';
 /** Per-vendor WhatsApp sender — contract mirrors apps/api-backend/.../whatsapp (WhatsAppAccountService). */
 
 export type WhatsAppAccountStatus = 'NOT_CONFIGURED' | 'READY' | 'TOKEN_INVALID' | 'SUSPENDED';
+export type WhatsAppAccountMode = 'SHARED' | 'DEDICATED';
+export type WhatsAppConnectionMethod = 'MANUAL' | 'EMBEDDED_SIGNUP';
 
 export interface WhatsAppAccountSummary {
   id: string;
@@ -16,8 +18,11 @@ export interface WhatsAppAccountSummary {
   lastHealthCheckAt: string | null;
   lastHealthError: string | null;
   hasToken: boolean;
-  /** Platform admin only. */
+  /** This vendor's template-name suffix (a vendor setting). */
   templateSuffix: string | null;
+  /** Derived by the server: SHARED when more than one vendor uses this sender. */
+  mode: WhatsAppAccountMode;
+  connectionMethod: WhatsAppConnectionMethod;
   templatesSyncedAt: string | null;
   sharedWith: Array<{ id: string; name: string }>;
   sharedCount: number;
@@ -59,8 +64,20 @@ export interface WhatsAppAccountView {
   platformCredentials: boolean;
   account: WhatsAppAccountSummary | null;
   sending: { allowed: boolean; via: 'ACCOUNT' | 'PLATFORM' | 'NONE' };
+  /** May replace the credentials (false on a shared sender unless platform admin). */
   canEdit: boolean;
+  /** May change the template suffix (a vendor setting — true whenever a number is connected). */
+  canEditSuffix: boolean;
 }
+
+/** Result of Embedded Signup. The OAuth code goes up once; nothing secret ever comes back. */
+export interface EmbeddedSignupPayload {
+  code: string;
+  wabaId: string;
+  phoneNumberId: string;
+}
+
+export type EmbeddedSignupResponse = WhatsAppAccountView & { webhooksSubscribed: boolean; warning?: string };
 
 export interface ConnectWhatsAppPayload {
   wabaId: string;
@@ -76,6 +93,7 @@ export interface PlatformWhatsAppAccount {
   phoneNumberId: string | null;
   displayNumber: string | null;
   status: WhatsAppAccountStatus;
+  mode?: WhatsAppAccountMode;
   vendors: Array<{ id: string; name: string }>;
 }
 
@@ -85,6 +103,8 @@ const base = (vendorId?: string) => (vendorId ? `/vendors/${vendorId}/whatsapp-a
 export const whatsAppAccountApi = {
   get: (vendorId?: string) => apiClient.get<WhatsAppAccountView>(base(vendorId)),
   connect: (payload: ConnectWhatsAppPayload, vendorId?: string) => apiClient.put<WhatsAppAccountView>(base(vendorId), payload),
+  embeddedSignup: (payload: EmbeddedSignupPayload, vendorId?: string) =>
+    apiClient.post<EmbeddedSignupResponse>(`${base(vendorId)}/embedded-signup`, payload),
   verify: (vendorId?: string) => apiClient.post<WhatsAppAccountView>(`${base(vendorId)}/verify`),
   disconnect: (vendorId?: string) => apiClient.delete<WhatsAppAccountView>(base(vendorId)),
   templates: (vendorId?: string) => apiClient.get<TemplatesView>(`${base(vendorId)}/templates`),
@@ -92,7 +112,8 @@ export const whatsAppAccountApi = {
   saveSettings: (templateSuffix: string | null, vendorId?: string) =>
     apiClient.patch<WhatsAppAccountView>(`${base(vendorId)}/settings`, { templateSuffix }),
   // platform admin only
-  link: (vendorId: string, accountId: string) => apiClient.post<WhatsAppAccountView>(`${base(vendorId)}/link`, { accountId }),
+  link: (vendorId: string, accountId: string, templateSuffix?: string | null) =>
+    apiClient.post<WhatsAppAccountView>(`${base(vendorId)}/link`, { accountId, ...(templateSuffix ? { templateSuffix } : {}) }),
   importPlatform: (vendorId: string) => apiClient.post<WhatsAppAccountView>(`${base(vendorId)}/import-platform`),
   listAccounts: () => apiClient.get<PlatformWhatsAppAccount[]>('/platform/whatsapp-accounts'),
 };

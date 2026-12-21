@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { IWhatsAppProvider, ListTemplatesResult, MetaTemplateRecord, PhoneNumberInfoResult, SendResult, WhatsAppCredentials } from './whatsapp-provider.interface';
+import { ExchangeCodeResult, IWhatsAppProvider, ListTemplatesResult, SubscribeAppResult, MetaTemplateRecord, PhoneNumberInfoResult, SendResult, WhatsAppCredentials } from './whatsapp-provider.interface';
 import { normalizePhone } from '../phone.util';
 
 const TIMEOUT_MS = 12_000;
@@ -105,6 +105,58 @@ export class MetaCloudApiProvider implements IWhatsAppProvider, OnModuleInit {
       }
     }
     return { ok: true, templates };
+  }
+
+  embeddedSignupConfigured(): boolean {
+    return !!process.env['META_APP_ID'] && !!process.env['META_WA_APP_SECRET'];
+  }
+
+  /**
+   * Embedded Signup: GET /oauth/access_token swaps the popup's one-time `code` for the business token.
+   * The code, the app secret and the token are never logged; error text has the code scrubbed out.
+   */
+  async exchangeCode(code: string): Promise<ExchangeCodeResult> {
+    const appId = process.env['META_APP_ID'];
+    const secret = process.env['META_WA_APP_SECRET'];
+    if (!appId || !secret) return { ok: false, status: 0, code: null, message: 'Embedded Signup is not configured on this server' };
+    const params = new URLSearchParams({ client_id: appId, client_secret: secret, code });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    try {
+      const res = await fetch(`https://graph.facebook.com/${this.apiVersion}/oauth/access_token?${params.toString()}`, { signal: controller.signal });
+      const body: any = await res.json().catch(() => null);
+      const token = body?.access_token;
+      if (res.ok && typeof token === 'string' && token) return { ok: true, accessToken: token };
+      const message = String(body?.error?.message ?? (res.ok ? 'No access token returned' : `HTTP ${res.status}`)).split(code).join('[code]').slice(0, 300);
+      this.logger.warn(`Embedded Signup code exchange failed: status=${res.status} code=${body?.error?.code}`);
+      return { ok: false, status: res.status, code: body?.error?.code ?? null, message };
+    } catch (err: any) {
+      const message = err?.name === 'AbortError' ? 'Timed out reaching WhatsApp' : String(err?.message ?? err).split(code).join('[code]').slice(0, 300);
+      this.logger.warn(`Embedded Signup code exchange failed: ${err?.name === 'AbortError' ? 'timeout' : 'network error'}`);
+      return { ok: false, status: 0, code: null, message };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Subscribes the app to the WABA's webhook fields (POST /{waba_id}/subscribed_apps). */
+  async subscribeApp(wabaId: string, accessToken: string): Promise<SubscribeAppResult> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    try {
+      const res = await fetch(`https://graph.facebook.com/${this.apiVersion}/${encodeURIComponent(wabaId)}/subscribed_apps`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: controller.signal,
+      });
+      const body: any = await res.json().catch(() => null);
+      if (res.ok && body?.success !== false) return { ok: true };
+      return { ok: false, status: res.status, code: body?.error?.code ?? null, message: String(body?.error?.message ?? `HTTP ${res.status}`).slice(0, 300) };
+    } catch (err: any) {
+      return { ok: false, status: 0, code: null, message: err?.name === 'AbortError' ? 'Timed out reaching WhatsApp' : String(err?.message ?? err).slice(0, 300) };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async sendMessage(phone: string, message: string, creds?: WhatsAppCredentials): Promise<boolean> {

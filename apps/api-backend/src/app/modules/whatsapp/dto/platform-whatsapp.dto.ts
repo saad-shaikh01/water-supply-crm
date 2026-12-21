@@ -1,5 +1,5 @@
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsEnum, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsEnum, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min } from 'class-validator';
 import { WhatsAppAccountStatus } from '@prisma/client';
 
 /** No page => legacy array response (the vendor-dashboard account picker still consumes it). */
@@ -20,6 +20,12 @@ export class AssignVendorDto {
   @Transform(({ value }) => value === true || value === 'true')
   @IsBoolean()
   replace?: boolean;
+
+  /** Optionally set the vendor's own template suffix in the same step (see LinkWhatsAppAccountDto). */
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? (value.trim().toLowerCase() || null) : value))
+  @Matches(/^[a-z0-9]{2,20}$/, { message: 'templateSuffix must be 2-20 lowercase letters or digits' })
+  templateSuffix?: string | null;
 }
 
 export class UnassignVendorDto {

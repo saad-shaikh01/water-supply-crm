@@ -7,7 +7,7 @@ import { WhatsAppWebhookController } from './whatsapp-webhook.controller';
 const SECRET = 'app-secret';
 const sign = (body: Buffer, secret = SECRET) => `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`;
 
-const envelope = (statuses: unknown[]) => ({ entry: [{ changes: [{ value: { statuses } }] }] });
+const envelope = (statuses: unknown[]) => ({ entry: [{ id: 'WABA1', changes: [{ field: 'messages', value: { metadata: { phone_number_id: 'PN1' }, statuses } }] }] });
 
 describe('verifyMetaSignature', () => {
   const body = Buffer.from('{"a":1}');
@@ -103,15 +103,17 @@ describe('WhatsAppStatusService', () => {
 
 describe('WhatsAppWebhookController', () => {
   const OLD = process.env;
-  let statuses: { handle: jest.Mock };
+  let statuses: { handleEvent: jest.Mock };
+  let events: { handles: jest.Mock; handle: jest.Mock };
   let controller: WhatsAppWebhookController;
   const body = Buffer.from(JSON.stringify(envelope([{ id: 'w1', status: 'delivered' }])));
   const req = (rawBody: Buffer | undefined) => ({ rawBody }) as any;
 
   beforeEach(() => {
     process.env = { ...OLD, META_WA_APP_SECRET: SECRET, META_WA_WEBHOOK_VERIFY_TOKEN: 'verify-me' };
-    statuses = { handle: jest.fn().mockResolvedValue(1) };
-    controller = new WhatsAppWebhookController(statuses as any);
+    statuses = { handleEvent: jest.fn().mockResolvedValue(1) };
+    events = { handles: jest.fn((f: string) => ['message_template_status_update', 'phone_number_quality_update', 'account_update'].includes(f)), handle: jest.fn().mockResolvedValue(undefined) };
+    controller = new WhatsAppWebhookController(statuses as any, events as any);
   });
   afterEach(() => {
     process.env = OLD;
@@ -130,18 +132,19 @@ describe('WhatsAppWebhookController', () => {
 
   it('POST with a valid signature is processed', async () => {
     await expect(controller.receive(req(body), sign(body), JSON.parse(body.toString()))).resolves.toEqual({ received: true, matched: 1 });
-    expect(statuses.handle).toHaveBeenCalledTimes(1);
+    expect(statuses.handleEvent).toHaveBeenCalledTimes(1);
   });
 
   it('POST with a bad or missing signature is rejected and changes nothing', async () => {
     await expect(controller.receive(req(body), sign(body, 'attacker'), {})).rejects.toThrow(ForbiddenException);
     await expect(controller.receive(req(body), undefined, {})).rejects.toThrow(ForbiddenException);
-    expect(statuses.handle).not.toHaveBeenCalled();
+    expect(statuses.handleEvent).not.toHaveBeenCalled();
+    expect(events.handle).not.toHaveBeenCalled();
   });
 
   it('POST is refused (fail closed) when the app secret is not configured', async () => {
     delete process.env['META_WA_APP_SECRET'];
     await expect(controller.receive(req(body), sign(body), {})).rejects.toThrow(ServiceUnavailableException);
-    expect(statuses.handle).not.toHaveBeenCalled();
+    expect(statuses.handleEvent).not.toHaveBeenCalled();
   });
 });

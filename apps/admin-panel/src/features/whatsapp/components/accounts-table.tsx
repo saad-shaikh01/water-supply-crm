@@ -44,6 +44,18 @@ export function AccountsTable({ rows, isLoading, error, onRetry, pagination }: P
       ),
     },
     { key: 'status', header: 'Status', cell: (a) => <AccountStatusBadge status={a.status} /> },
+    {
+      key: 'mode',
+      header: 'Mode',
+      cell: (a) => (
+        <div className="space-y-0.5">
+          <Badge variant={a.mode === 'SHARED' ? 'default' : 'secondary'} data-testid="mode-badge">
+            {a.mode === 'SHARED' ? 'Shared' : 'Dedicated'}
+          </Badge>
+          {a.connectionMethod === 'EMBEDDED_SIGNUP' && <div className="text-[11px] text-muted-foreground">Embedded Signup</div>}
+        </div>
+      ),
+    },
     { key: 'quality', header: 'Quality', cell: (a) => a.qualityRating ?? '—' },
     {
       key: 'health',

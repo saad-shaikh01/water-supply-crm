@@ -3,7 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import type { AuthUser } from '@water-supply-crm/types';
 import { WhatsAppService } from './whatsapp.service';
 import { WhatsAppAccountService } from './whatsapp-account.service';
-import { ConnectWhatsAppAccountDto, LinkWhatsAppAccountDto, UpdateWhatsAppSettingsDto } from './dto/whatsapp-account.dto';
+import { ConnectWhatsAppAccountDto, EmbeddedSignupDto, LinkWhatsAppAccountDto, UpdateWhatsAppSettingsDto } from './dto/whatsapp-account.dto';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { RequireSuperAdmin } from '../../common/decorators/authz-markers.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -50,6 +50,15 @@ export class WhatsAppController {
   @Throttle({ short: { ttl: 2000, limit: 2 }, medium: { ttl: 60000, limit: 10 } })
   connect(@CurrentUser() user: AuthUser, @Body() dto: ConnectWhatsAppAccountDto) {
     return this.accounts.connect(user.vendorId, dto, user);
+  }
+
+  /** Meta Embedded Signup result ({code, wabaId, phoneNumberId}); the code is exchanged server-side, never stored. */
+  @BlockWhenImpersonating()
+  @Post('account/embedded-signup')
+  @RequirePermissions('whatsapp:manage')
+  @Throttle({ short: { ttl: 5000, limit: 1 }, medium: { ttl: 60000, limit: 5 } })
+  embeddedSignup(@CurrentUser() user: AuthUser, @Body() dto: EmbeddedSignupDto) {
+    return this.accounts.connectViaEmbeddedSignup(user.vendorId, dto, user);
   }
 
   @Post('account/verify')
@@ -105,6 +114,13 @@ export class VendorWhatsAppAdminController {
     return this.accounts.connect(vendorId, dto, user, { isSuperAdmin: true });
   }
 
+  @BlockWhenImpersonating()
+  @Post('embedded-signup')
+  @Throttle({ short: { ttl: 5000, limit: 1 }, medium: { ttl: 60000, limit: 5 } })
+  embeddedSignup(@CurrentUser() user: AuthUser, @Param('vendorId') vendorId: string, @Body() dto: EmbeddedSignupDto) {
+    return this.accounts.connectViaEmbeddedSignup(vendorId, dto, user, { isSuperAdmin: true });
+  }
+
   @Post('verify')
   @Throttle({ short: { ttl: 2000, limit: 2 }, medium: { ttl: 60000, limit: 10 } })
   verify(@CurrentUser() user: AuthUser, @Param('vendorId') vendorId: string) {
@@ -137,7 +153,7 @@ export class VendorWhatsAppAdminController {
   @BlockWhenImpersonating()
   @Post('link')
   link(@CurrentUser() user: AuthUser, @Param('vendorId') vendorId: string, @Body() dto: LinkWhatsAppAccountDto) {
-    return this.accounts.linkVendor(vendorId, dto.accountId, user);
+    return this.accounts.linkVendor(vendorId, dto.accountId, user, dto.templateSuffix);
   }
 
   /** Adopt the platform env credentials as this vendor's own stored account (Blue Ice migration). */

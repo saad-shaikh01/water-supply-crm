@@ -14,12 +14,12 @@ import { Queue } from 'bullmq';
 import { PrismaService } from '@water-supply-crm/database';
 import { JOB_NAMES, QUEUE_NAMES } from '@water-supply-crm/queue';
 import type { AuthUser } from '@water-supply-crm/types';
-import type { WhatsAppAccount, WhatsAppAccountStatus } from '@prisma/client';
+import type { WhatsAppAccount, WhatsAppAccountStatus, WhatsAppConnectionMethod } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { evaluateGate, gateMode, isBlocked, isLegacyVendor } from '../../common/tenant-gate/legacy-vendor-gate';
 import { SecretBoxError, openSecret, sealSecret, secretKeyConfigured } from '../../common/crypto/secret-box';
 import { IWhatsAppProvider, WHATSAPP_PROVIDER, WhatsAppCredentials } from './providers/whatsapp-provider.interface';
-import { ConnectWhatsAppAccountDto, UpdateWhatsAppSettingsDto } from './dto/whatsapp-account.dto';
+import { ConnectWhatsAppAccountDto, EmbeddedSignupDto, UpdateWhatsAppSettingsDto } from './dto/whatsapp-account.dto';
 import { TEMPLATE_CATALOG, renderTemplateBody, templateNameFor } from './templates/template-catalog';
 
 /** How a send leaves the building. */
@@ -64,7 +64,11 @@ export interface WhatsAppAccountView {
     lastHealthCheckAt: Date | null;
     lastHealthError: string | null;
     hasToken: boolean;
+    /** THIS vendor's template-name suffix (vendor setting; falls back to the legacy account value). */
     templateSuffix: string | null;
+    /** Derived, never stored: SHARED when more than one vendor uses this sender, else DEDICATED. */
+    mode: WhatsAppAccountMode;
+    connectionMethod: WhatsAppConnectionMethod;
     templatesSyncedAt: Date | null;
     /** Other vendors using the same sender (names are for the platform admin only). */
     sharedWith: Array<{ id: string; name: string }>;
@@ -74,7 +78,22 @@ export interface WhatsAppAccountView {
   sending: { allowed: boolean; via: 'ACCOUNT' | 'PLATFORM' | 'NONE' };
   /** The vendor may replace the credentials itself (false for a shared sender — platform admin only). */
   canEdit: boolean;
+  /** The template suffix is a vendor setting: always editable by the vendor, shared sender or not. */
+  canEditSuffix: boolean;
 }
+
+export type WhatsAppAccountMode = 'SHARED' | 'DEDICATED';
+
+/** Derived from how many vendors use the sender — never persisted. */
+export function accountMode(vendorCount: number): WhatsAppAccountMode {
+  return vendorCount > 1 ? 'SHARED' : 'DEDICATED';
+}
+
+export type EmbeddedSignupResult = WhatsAppAccountView & {
+  /** false when the app could not be subscribed to the account's webhooks — the owner must retry. */
+  webhooksSubscribed: boolean;
+  warning?: string;
+};
 
 const READY_CACHE_TTL_MS = 60_000;
 const HEALTH_CRON = '10 3 * * *';
@@ -164,14 +183,15 @@ export class WhatsAppAccountService implements OnModuleInit {
     let account: ReadyAccount | null = null;
     let live = false;
     try {
-      const vendor = await this.prisma.vendor.findUnique({ where: { id: vendorId }, select: { goLiveAt: true, whatsappAccount: true } });
+      const vendor = await this.prisma.vendor.findUnique({ where: { id: vendorId }, select: { goLiveAt: true, whatsappTemplateSuffix: true, whatsappAccount: true } });
       if (!vendor) return null; // unknown vendor: the gate decides
       live = !!vendor.goLiveAt;
       const acct = vendor.whatsappAccount;
       if (acct && acct.status === 'READY' && acct.phoneNumberId && acct.tokenCipher && acct.tokenIv && acct.tokenTag) {
         account = {
           accountId: acct.id,
-          templateSuffix: acct.templateSuffix,
+          // The suffix is a VENDOR setting (several vendors can share one account); the account value is a legacy fallback.
+          templateSuffix: vendor.whatsappTemplateSuffix ?? acct.templateSuffix ?? null,
           creds: {
             phoneNumberId: acct.phoneNumberId,
             accessToken: openSecret({ cipher: acct.tokenCipher, iv: acct.tokenIv, tag: acct.tokenTag, keyVersion: acct.keyVersion }),
@@ -191,6 +211,30 @@ export class WhatsAppAccountService implements OnModuleInit {
     return found;
   }
 
+  /** Forget the cached template statuses of these accounts (after a webhook changed them). */
+  invalidateTemplates(accountIds: string[]) {
+    for (const id of accountIds) this.templateCache.delete(id);
+  }
+
+  /**
+   * A webhook (quality / account update) says something changed on this WABA: re-check every account on it with
+   * Meta right now and drop the caches. Never throws; returns how many accounts were checked.
+   */
+  async reverifyByWaba(wabaId: string): Promise<number> {
+    const accounts = await this.prisma.whatsAppAccount.findMany({ where: { wabaId } });
+    let n = 0;
+    for (const a of accounts) {
+      try {
+        await this.verifyAccount(a);
+        n++;
+      } catch (err) {
+        this.logger.warn(`Re-verify of account ${a.id} failed: ${(err as Error)?.message ?? String(err)}`);
+      }
+    }
+    this.invalidate();
+    return n;
+  }
+
   invalidate(vendorId?: string) {
     if (vendorId) this.readyCache.delete(vendorId);
     else {
@@ -202,7 +246,7 @@ export class WhatsAppAccountService implements OnModuleInit {
   // ── Read ────────────────────────────────────────────────────────────────────
 
   async getView(vendorId: string, opts: { isSuperAdmin?: boolean } = {}): Promise<WhatsAppAccountView> {
-    const vendor = await this.prisma.vendor.findUnique({ where: { id: vendorId }, select: { id: true, whatsappAccount: true } });
+    const vendor = await this.prisma.vendor.findUnique({ where: { id: vendorId }, select: { id: true, whatsappTemplateSuffix: true, whatsappAccount: true } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     const acct = vendor.whatsappAccount;
 
@@ -234,7 +278,9 @@ export class WhatsAppAccountService implements OnModuleInit {
             lastHealthCheckAt: acct.lastHealthCheckAt,
             lastHealthError: acct.lastHealthError,
             hasToken: !!acct.tokenCipher,
-            templateSuffix: acct.templateSuffix,
+            templateSuffix: vendor.whatsappTemplateSuffix ?? acct.templateSuffix ?? null,
+            mode: accountMode(sharedWith.length + 1),
+            connectionMethod: acct.connectionMethod ?? 'MANUAL',
             templatesSyncedAt: acct.templatesSyncedAt,
             sharedWith: opts.isSuperAdmin ? sharedWith : [],
             sharedCount: sharedWith.length,
@@ -248,6 +294,7 @@ export class WhatsAppAccountService implements OnModuleInit {
             ? { allowed: true, via: 'PLATFORM' }
             : { allowed: false, via: 'NONE' },
       canEdit: !!opts.isSuperAdmin || sharedWith.length === 0,
+      canEditSuffix: !!acct,
     };
   }
 
@@ -266,6 +313,8 @@ export class WhatsAppAccountService implements OnModuleInit {
       qualityRating: a.qualityRating,
       lastHealthCheckAt: a.lastHealthCheckAt,
       lastHealthError: a.lastHealthError,
+      mode: accountMode(a.vendors.length),
+      connectionMethod: a.connectionMethod,
       vendors: a.vendors,
     }));
   }
@@ -287,6 +336,8 @@ export class WhatsAppAccountService implements OnModuleInit {
       lastHealthError: a.lastHealthError ?? null,
       hasToken: !!a.tokenCipher,
       templateSuffix: a.templateSuffix ?? null,
+      mode: accountMode((a.vendors ?? []).length),
+      connectionMethod: a.connectionMethod ?? 'MANUAL',
       templatesSyncedAt: a.templatesSyncedAt ?? null,
       vendorsCount: (a.vendors ?? []).length,
       vendors: (a.vendors ?? []).map((v: any) => ({ id: v.id, name: v.name, isActive: v.isActive })),
@@ -327,16 +378,17 @@ export class WhatsAppAccountService implements OnModuleInit {
     return a;
   }
 
-  async assignVendor(accountId: string, vendorId: string, opts: { replace?: boolean }, actor: AuthUser) {
+  async assignVendor(accountId: string, vendorId: string, opts: { replace?: boolean; templateSuffix?: string | null }, actor: AuthUser) {
     const account = await this.prisma.whatsAppAccount.findUnique({ where: { id: accountId } });
     if (!account) throw new NotFoundException('WhatsApp account not found');
-    const vendor = await this.prisma.vendor.findUnique({ where: { id: vendorId }, select: { id: true, whatsappAccountId: true } });
+    const vendor = await this.prisma.vendor.findUnique({ where: { id: vendorId }, select: { id: true, whatsappAccountId: true, whatsappTemplateSuffix: true } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     if (vendor.whatsappAccountId !== accountId) {
       if (vendor.whatsappAccountId && !opts.replace) {
         throw new ConflictException({ statusCode: 409, code: 'VENDOR_HAS_ACCOUNT', message: 'This vendor already has a different WhatsApp account. Pass replace=true to switch it.' });
       }
-      await this.prisma.vendor.update({ where: { id: vendorId }, data: { whatsappAccountId: accountId } });
+      const suffixData = await this.suffixForLink(account, vendor, opts.templateSuffix);
+      await this.prisma.vendor.update({ where: { id: vendorId }, data: { whatsappAccountId: accountId, ...suffixData } });
       this.invalidate(vendorId);
       await this.audit.log({
         vendorId,
@@ -393,33 +445,124 @@ export class WhatsAppAccountService implements OnModuleInit {
     actor: AuthUser,
     opts: { isSuperAdmin?: boolean } = {},
   ): Promise<WhatsAppAccountView> {
-    if (!secretKeyConfigured()) {
-      throw new ServiceUnavailableException('This server cannot store WhatsApp credentials yet (WHATSAPP_TOKEN_KEY is not configured). Contact the platform administrator.');
-    }
+    this.requireKey();
     const vendor = await this.requireVendor(vendorId);
     const existing = vendor.whatsappAccount;
-    if (existing && !opts.isSuperAdmin) {
-      const others = await this.prisma.vendor.count({ where: { whatsappAccountId: existing.id, id: { not: vendorId } } });
-      if (others > 0) throw new ForbiddenException('This WhatsApp number is shared with other brands — ask the platform administrator to change it.');
-    }
-    const suffix = dto.templateSuffix === undefined ? (existing?.templateSuffix ?? null) : dto.templateSuffix;
-    const clash = await this.prisma.whatsAppAccount.findFirst({ where: { phoneNumberId: dto.phoneNumberId, ...(existing ? { id: { not: existing.id } } : {}) } });
-    if (clash) {
-      throw new ConflictException('This Phone Number ID is already connected to another account. If the same company owns both brands, ask the platform administrator to link them.');
-    }
-    await this.assertSuffixFree(dto.wabaId ?? existing?.wabaId ?? null, suffix, existing?.id);
+    await this.assertMayReplaceCredentials(vendorId, existing, opts);
+    const suffix = dto.templateSuffix === undefined ? (vendor.whatsappTemplateSuffix ?? existing?.templateSuffix ?? null) : dto.templateSuffix;
+    await this.assertPhoneFree(dto.phoneNumberId, existing?.id);
+    await this.assertSuffixFree(dto.wabaId ?? existing?.wabaId ?? null, suffix, vendorId);
 
     const info = await this.provider.fetchPhoneNumberInfo({ accessToken: dto.accessToken, phoneNumberId: dto.phoneNumberId });
     if (info.ok === false) {
       throw new BadRequestException(`WhatsApp rejected these credentials${info.code ? ` (code ${info.code})` : ''}: ${info.message}`);
     }
-
-    const sealed = sealSecret(dto.accessToken);
-    const data = {
-      label: dto.label ?? existing?.label ?? vendor.name,
+    await this.saveVerifiedAccount({
+      vendor, existing, vendorId, actor,
       wabaId: dto.wabaId ?? existing?.wabaId ?? null,
-      templateSuffix: suffix,
       phoneNumberId: dto.phoneNumberId,
+      accessToken: dto.accessToken,
+      label: dto.label,
+      suffix,
+      info,
+      method: 'MANUAL',
+    });
+    return this.getView(vendorId, opts);
+  }
+
+  /**
+   * Meta Embedded Signup (V4 / Coexistence): the browser hands us the one-time OAuth `code` plus the WABA and
+   * phone-number ids the signup produced. We exchange the code for a business token server-side, verify it,
+   * store it sealed, then subscribe the app to the WABA's webhooks. The code and the token are never logged,
+   * audited or returned. A failed webhook subscription does NOT roll the connection back — it is reported so
+   * the owner can retry.
+   */
+  async connectViaEmbeddedSignup(
+    vendorId: string,
+    dto: EmbeddedSignupDto,
+    actor: AuthUser,
+    opts: { isSuperAdmin?: boolean } = {},
+  ): Promise<EmbeddedSignupResult> {
+    this.requireKey();
+    if (!this.provider.embeddedSignupConfigured()) {
+      throw new ServiceUnavailableException('Embedded Signup is not configured on this server yet. Contact the platform administrator.');
+    }
+    const vendor = await this.requireVendor(vendorId);
+    const existing = vendor.whatsappAccount;
+    await this.assertMayReplaceCredentials(vendorId, existing, opts);
+
+    const exchanged = await this.provider.exchangeCode(dto.code);
+    if (exchanged.ok === false) {
+      throw new BadRequestException(`WhatsApp did not accept the sign-in${exchanged.code ? ` (code ${exchanged.code})` : ''}: ${exchanged.message}. Please start the sign-in again.`);
+    }
+    const accessToken = exchanged.accessToken;
+
+    await this.assertPhoneFree(dto.phoneNumberId, existing?.id);
+    const suffix = vendor.whatsappTemplateSuffix ?? existing?.templateSuffix ?? null;
+    await this.assertSuffixFree(dto.wabaId, suffix, vendorId);
+
+    const info = await this.provider.fetchPhoneNumberInfo({ accessToken, phoneNumberId: dto.phoneNumberId });
+    if (info.ok === false) {
+      throw new BadRequestException(`WhatsApp rejected the connected number${info.code ? ` (code ${info.code})` : ''}: ${info.message}`);
+    }
+    await this.saveVerifiedAccount({
+      vendor, existing, vendorId, actor,
+      wabaId: dto.wabaId,
+      phoneNumberId: dto.phoneNumberId,
+      accessToken,
+      label: undefined,
+      suffix,
+      info,
+      method: 'EMBEDDED_SIGNUP',
+    });
+
+    const sub = await this.provider.subscribeApp(dto.wabaId, accessToken);
+    const view = await this.getView(vendorId, opts);
+    if (sub.ok === true) return { ...view, webhooksSubscribed: true };
+    this.logger.warn(`Embedded Signup for vendor ${vendorId}: webhooks not subscribed on WABA ${dto.wabaId} (${sub.message})`);
+    return { ...view, webhooksSubscribed: false, warning: 'Connected, but webhooks are not subscribed yet — delivery reports will not arrive until you retry.' };
+  }
+
+  private requireKey() {
+    if (!secretKeyConfigured()) {
+      throw new ServiceUnavailableException('This server cannot store WhatsApp credentials yet (WHATSAPP_TOKEN_KEY is not configured). Contact the platform administrator.');
+    }
+  }
+
+  /** Replacing the credentials of a sender that other brands also use is a platform-admin decision. */
+  private async assertMayReplaceCredentials(vendorId: string, existing: WhatsAppAccount | null, opts: { isSuperAdmin?: boolean }) {
+    if (!existing || opts.isSuperAdmin) return;
+    const others = await this.prisma.vendor.count({ where: { whatsappAccountId: existing.id, id: { not: vendorId } } });
+    if (others > 0) throw new ForbiddenException('This WhatsApp number is shared with other brands — ask the platform administrator to change it.');
+  }
+
+  private async assertPhoneFree(phoneNumberId: string, ownAccountId?: string) {
+    const clash = await this.prisma.whatsAppAccount.findFirst({ where: { phoneNumberId, ...(ownAccountId ? { id: { not: ownAccountId } } : {}) } });
+    if (clash) {
+      throw new ConflictException('This Phone Number ID is already connected to another account. If the same company owns both brands, ask the platform administrator to link them.');
+    }
+  }
+
+  /** Shared persistence of a VERIFIED sender (manual paste and Embedded Signup): seal the token, upsert, link, audit. */
+  private async saveVerifiedAccount(p: {
+    vendor: { name: string; whatsappTemplateSuffix?: string | null };
+    existing: WhatsAppAccount | null;
+    vendorId: string;
+    actor: AuthUser;
+    wabaId: string | null;
+    phoneNumberId: string;
+    accessToken: string;
+    label?: string;
+    suffix: string | null;
+    info: { displayNumber: string | null; verifiedName: string | null; qualityRating: string | null };
+    method: WhatsAppConnectionMethod;
+  }): Promise<WhatsAppAccount> {
+    const { existing, vendorId, actor, info } = p;
+    const sealed = sealSecret(p.accessToken);
+    const data = {
+      label: p.label ?? existing?.label ?? p.vendor.name,
+      wabaId: p.wabaId,
+      phoneNumberId: p.phoneNumberId,
       displayNumber: info.displayNumber,
       verifiedName: info.verifiedName,
       qualityRating: info.qualityRating,
@@ -427,6 +570,7 @@ export class WhatsAppAccountService implements OnModuleInit {
       tokenIv: sealed.iv,
       tokenTag: sealed.tag,
       keyVersion: sealed.keyVersion,
+      connectionMethod: p.method,
       status: 'READY' as const,
       lastHealthCheckAt: new Date(),
       lastHealthError: null,
@@ -434,7 +578,11 @@ export class WhatsAppAccountService implements OnModuleInit {
     const account = existing
       ? await this.prisma.whatsAppAccount.update({ where: { id: existing.id }, data })
       : await this.prisma.whatsAppAccount.create({ data });
-    if (!existing) await this.prisma.vendor.update({ where: { id: vendorId }, data: { whatsappAccountId: account.id } });
+    // The suffix is a vendor setting. Write it (and the link) only when something actually changes.
+    const vendorData: Record<string, unknown> = {};
+    if (!existing) vendorData['whatsappAccountId'] = account.id;
+    if ((p.vendor.whatsappTemplateSuffix ?? null) !== p.suffix) vendorData['whatsappTemplateSuffix'] = p.suffix;
+    if (Object.keys(vendorData).length) await this.prisma.vendor.update({ where: { id: vendorId }, data: vendorData });
 
     this.invalidateAccount(account.id, vendorId);
     await this.audit.log({
@@ -444,10 +592,10 @@ export class WhatsAppAccountService implements OnModuleInit {
       action: existing ? 'UPDATE' : 'CREATE',
       entity: 'WhatsAppAccount',
       entityId: account.id,
-      // never the token
-      changes: { after: { wabaId: dto.wabaId, phoneNumberId: dto.phoneNumberId, displayNumber: info.displayNumber, status: 'READY' } },
+      // never the token (or the sign-in code)
+      changes: { after: { wabaId: p.wabaId, phoneNumberId: p.phoneNumberId, displayNumber: info.displayNumber, status: 'READY', connectionMethod: p.method } },
     });
-    return this.getView(vendorId, opts);
+    return account;
   }
 
   /** Re-check the sender with Meta right now (and refresh status / quality rating). */
@@ -477,11 +625,12 @@ export class WhatsAppAccountService implements OnModuleInit {
   }
 
   /** Platform admin: let sister brands (same owner) share one sender. */
-  async linkVendor(vendorId: string, accountId: string, actor: AuthUser): Promise<WhatsAppAccountView> {
-    await this.requireVendor(vendorId);
+  async linkVendor(vendorId: string, accountId: string, actor: AuthUser, templateSuffix?: string | null): Promise<WhatsAppAccountView> {
+    const vendor = await this.requireVendor(vendorId);
     const account = await this.prisma.whatsAppAccount.findUnique({ where: { id: accountId } });
     if (!account) throw new NotFoundException('WhatsApp account not found');
-    await this.prisma.vendor.update({ where: { id: vendorId }, data: { whatsappAccountId: accountId } });
+    const suffixData = await this.suffixForLink(account, vendor, templateSuffix);
+    await this.prisma.vendor.update({ where: { id: vendorId }, data: { whatsappAccountId: accountId, ...suffixData } });
     this.invalidate(vendorId);
     await this.audit.log({ vendorId, userId: actor.userId, userName: actor.name, action: 'LINK', entity: 'WhatsAppAccount', entityId: accountId, changes: { after: { phoneNumberId: account.phoneNumberId } } });
     return this.getView(vendorId, { isSuperAdmin: true });
@@ -577,16 +726,17 @@ export class WhatsAppAccountService implements OnModuleInit {
   async getTemplates(vendorId: string, opts: { isSuperAdmin?: boolean } = {}) {
     const vendor = await this.prisma.vendor.findUnique({
       where: { id: vendorId },
-      select: { name: true, branding: { select: { displayName: true } }, whatsappAccount: { select: { id: true, wabaId: true, templateSuffix: true, templatesSyncedAt: true, templates: true } } },
+      select: { name: true, whatsappTemplateSuffix: true, branding: { select: { displayName: true } }, whatsappAccount: { select: { id: true, wabaId: true, templateSuffix: true, templatesSyncedAt: true, templates: true } } },
     });
     if (!vendor) throw new NotFoundException('Vendor not found');
     const acct = vendor.whatsappAccount;
     const brand = vendor.branding?.displayName ?? vendor.name;
     const byName = new Map((acct?.templates ?? []).map((t) => [t.name, t]));
     const synced = !!acct?.templatesSyncedAt;
+    const suffix = vendor.whatsappTemplateSuffix ?? acct?.templateSuffix ?? null;
 
     const items = TEMPLATE_CATALOG.map((t) => {
-      const finalName = templateNameFor(t.name, acct?.templateSuffix);
+      const finalName = templateNameFor(t.name, suffix);
       const found = byName.get(finalName);
       const status = !acct || !synced ? 'UNKNOWN' : (found?.status ?? 'NOT_FOUND');
       return {
@@ -606,7 +756,7 @@ export class WhatsAppAccountService implements OnModuleInit {
     });
     return {
       brand,
-      templateSuffix: acct?.templateSuffix ?? null,
+      templateSuffix: suffix,
       wabaId: acct?.wabaId ?? null,
       hasAccount: !!acct,
       syncedAt: acct?.templatesSyncedAt ?? null,
@@ -614,7 +764,8 @@ export class WhatsAppAccountService implements OnModuleInit {
       approvedRequired: items.filter((i) => i.required && i.status === 'APPROVED').length,
       totalRequired: items.filter((i) => i.required).length,
       items,
-      canEdit: !!opts.isSuperAdmin,
+      // The suffix is a vendor setting — editable by the vendor itself once a number is connected.
+      canEdit: !!acct,
     };
   }
 
@@ -660,38 +811,65 @@ export class WhatsAppAccountService implements OnModuleInit {
     this.templateCache.delete(a.id);
   }
 
-  /** Brand suffix for a WABA shared by several brands. */
+  /**
+   * This vendor's template-name suffix (a VENDOR setting — vendors sharing one account/WABA each get their own,
+   * so their template names and brand wording never collide). Not a credential edit: no platform-admin needed.
+   */
   async updateSettings(vendorId: string, dto: UpdateWhatsAppSettingsDto, actor: AuthUser, opts: { isSuperAdmin?: boolean } = {}): Promise<WhatsAppAccountView> {
     const vendor = await this.requireVendor(vendorId);
     const acct = vendor.whatsappAccount;
     if (!acct) throw new BadRequestException('Connect a WhatsApp number first.');
-    if (!opts.isSuperAdmin) {
-      const others = await this.prisma.vendor.count({ where: { whatsappAccountId: acct.id, id: { not: vendorId } } });
-      if (others > 0) throw new ForbiddenException('This WhatsApp number is shared with other brands — ask the platform administrator.');
-    }
     const suffix = dto.templateSuffix ?? null;
-    await this.assertSuffixFree(acct.wabaId, suffix, acct.id);
-    await this.prisma.whatsAppAccount.update({ where: { id: acct.id }, data: { templateSuffix: suffix } });
+    const before = vendor.whatsappTemplateSuffix ?? null;
+
+    // The deprecated account-level suffix is only a fallback for vendors with no suffix of their own. Clear it
+    // once every other vendor on the account has its own, so an explicit "no suffix" can really mean none.
+    const others = await this.prisma.vendor.findMany({ where: { whatsappAccountId: acct.id, id: { not: vendorId } }, select: { whatsappTemplateSuffix: true } });
+    const canClearLegacy = others.every((o) => o.whatsappTemplateSuffix != null);
+    const effective = suffix ?? (canClearLegacy ? null : (acct.templateSuffix ?? null));
+    await this.assertSuffixFree(acct.wabaId, effective, vendorId);
+
+    await this.prisma.vendor.update({ where: { id: vendorId }, data: { whatsappTemplateSuffix: suffix } });
+    if (acct.templateSuffix && canClearLegacy) await this.prisma.whatsAppAccount.update({ where: { id: acct.id }, data: { templateSuffix: null } });
     this.invalidateAccount(acct.id, vendorId);
     this.templateCache.delete(acct.id);
-    await this.audit.log({ vendorId, userId: actor.userId, userName: actor.name, action: 'UPDATE', entity: 'WhatsAppAccount', entityId: acct.id, changes: { before: { templateSuffix: acct.templateSuffix }, after: { templateSuffix: suffix } } });
+    await this.audit.log({ vendorId, userId: actor.userId, userName: actor.name, action: 'UPDATE', entity: 'WhatsAppAccount', entityId: acct.id, changes: { before: { templateSuffix: before }, after: { templateSuffix: suffix } } });
     return this.getView(vendorId, opts);
   }
 
-  /** Two accounts on the same WABA must not use the same template names. */
-  private async assertSuffixFree(wabaId: string | null, suffix: string | null, selfId?: string) {
+  /**
+   * Template names are per WABA, so among the vendors whose account sits on the same WABA at most one may use the
+   * plain names (no suffix) and every other suffix must be unique. `suffix` is the suffix `selfVendorId` WILL use.
+   */
+  private async assertSuffixFree(wabaId: string | null, suffix: string | null, selfVendorId: string) {
     if (!wabaId) return;
-    const clash = await this.prisma.whatsAppAccount.findFirst({
-      where: { wabaId, templateSuffix: suffix, ...(selfId ? { id: { not: selfId } } : {}) },
-      select: { label: true },
+    const others = await this.prisma.vendor.findMany({
+      where: { id: { not: selfVendorId }, whatsappAccount: { wabaId } },
+      select: { whatsappTemplateSuffix: true, whatsappAccount: { select: { templateSuffix: true } } },
     });
+    const wanted = suffix ?? null;
+    const clash = others.some((o) => (o.whatsappTemplateSuffix ?? o.whatsappAccount?.templateSuffix ?? null) === wanted);
     if (clash) {
       throw new ConflictException(
-        suffix
-          ? `Another brand on this WhatsApp Business Account already uses the template suffix "${suffix}".`
+        wanted
+          ? `Another brand on this WhatsApp Business Account already uses the template suffix "${wanted}". Choose a different suffix.`
           : `Another brand on this WhatsApp Business Account already uses the plain template names — give this brand its own template suffix (e.g. its short name).`,
       );
     }
+  }
+
+  /**
+   * Linking a vendor to an existing account: the suffix it will end up with must not collide with a vendor already
+   * on that WABA. Returns the vendor columns to write (only when the caller supplied a suffix).
+   */
+  private async suffixForLink(
+    account: { wabaId: string | null; templateSuffix: string | null },
+    vendor: { id: string; whatsappTemplateSuffix?: string | null },
+    requested: string | null | undefined,
+  ): Promise<{ whatsappTemplateSuffix?: string | null }> {
+    const effective = requested !== undefined ? requested : (vendor.whatsappTemplateSuffix ?? account.templateSuffix ?? null);
+    await this.assertSuffixFree(account.wabaId, effective, vendor.id);
+    return requested !== undefined ? { whatsappTemplateSuffix: requested } : {};
   }
 
   // ── helpers ─────────────────────────────────────────────────────────────────
@@ -706,7 +884,7 @@ export class WhatsAppAccountService implements OnModuleInit {
   }
 
   private async requireVendor(vendorId: string) {
-    const vendor = await this.prisma.vendor.findUnique({ where: { id: vendorId }, select: { id: true, name: true, whatsappAccount: true } });
+    const vendor = await this.prisma.vendor.findUnique({ where: { id: vendorId }, select: { id: true, name: true, whatsappTemplateSuffix: true, whatsappAccount: true } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     return vendor;
   }

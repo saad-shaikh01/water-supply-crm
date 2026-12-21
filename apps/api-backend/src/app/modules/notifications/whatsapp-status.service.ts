@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '@water-supply-crm/database';
-import { extractStatuses, MetaMessageStatus } from './whatsapp-webhook.util';
+import { extractEvents, MetaMessageStatus, MetaWebhookEvent, statusesOf } from './whatsapp-webhook.util';
 
 /**
  * Applies Meta's delivery reports (webhook) to the NotificationLog row of the message they describe.
@@ -18,7 +18,14 @@ export class WhatsAppStatusService {
   /** Returns how many reports matched a log row (the rest are for messages sent outside the notification queue). */
   async handle(body: unknown): Promise<number> {
     let matched = 0;
-    for (const status of extractStatuses(body)) {
+    for (const ev of extractEvents(body)) matched += await this.handleEvent(ev);
+    return matched;
+  }
+
+  /** One webhook change (field `messages`): applies each delivery report in it. */
+  async handleEvent(ev: MetaWebhookEvent): Promise<number> {
+    let matched = 0;
+    for (const status of statusesOf(ev)) {
       if (await this.apply(status)) matched++;
     }
     return matched;
@@ -29,9 +36,14 @@ export class WhatsAppStatusService {
 
     const row = await this.prisma.notificationLog.findFirst({
       where: { waMessageId: s.id },
-      select: { id: true, deliveryStatus: true, deliveredAt: true, errorCode: true },
+      select: { id: true, deliveryStatus: true, deliveredAt: true, errorCode: true, phoneNumberId: true },
     });
     if (!row) return false;
+
+    // Warn-only: the message id is the key, but a report arriving for a different number than we sent from is odd.
+    if (row.phoneNumberId && s.phoneNumberId && row.phoneNumberId !== s.phoneNumberId) {
+      this.logger.warn(`WhatsApp report for ${s.id} came from phone number ${s.phoneNumberId}, but the message was sent from ${row.phoneNumberId} — applying anyway`);
+    }
 
     const at = s.timestamp && !Number.isNaN(Number(s.timestamp)) ? new Date(Number(s.timestamp) * 1000) : new Date();
 

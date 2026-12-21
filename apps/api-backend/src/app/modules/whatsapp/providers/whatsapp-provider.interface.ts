@@ -39,6 +39,12 @@ export interface SendFailure {
 /** `messageId` is Meta's wamid — what the delivery webhook later refers to. */
 export type SendResult = { ok: true; messageId?: string } | ({ ok: false } & SendFailure);
 
+export type ExchangeCodeResult =
+  | { ok: true; accessToken: string }
+  | { ok: false; status: number; code: number | null; message: string };
+
+export type SubscribeAppResult = { ok: true } | { ok: false; status: number; code: number | null; message: string };
+
 export interface IWhatsAppProvider {
   sendMessage(phone: string, message: string, creds?: WhatsAppCredentials): Promise<boolean>;
   sendDocument(phone: string, pdfBuffer: Buffer, filename: string, caption?: string, creds?: WhatsAppCredentials): Promise<boolean>;
@@ -69,6 +75,12 @@ export interface IWhatsAppProvider {
   fetchPhoneNumberInfo(creds: WhatsAppCredentials): Promise<PhoneNumberInfoResult>;
   /** Reads the message templates (name + review status) of a WhatsApp Business Account. Read-only. */
   listTemplates(creds: WhatsAppCredentials, wabaId: string): Promise<ListTemplatesResult>;
+  /** META_APP_ID + META_WA_APP_SECRET present — i.e. Embedded Signup codes can be exchanged on this server. */
+  embeddedSignupConfigured(): boolean;
+  /** Embedded Signup: swaps the one-time OAuth code for the business token. Neither is ever logged. */
+  exchangeCode(code: string): Promise<ExchangeCodeResult>;
+  /** Subscribes this app to a WABA's webhooks (delivery reports, template + account events). */
+  subscribeApp(wabaId: string, accessToken: string): Promise<SubscribeAppResult>;
 }
 
 export const WHATSAPP_PROVIDER = 'WHATSAPP_PROVIDER';

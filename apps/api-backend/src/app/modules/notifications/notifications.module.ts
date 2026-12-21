@@ -13,6 +13,7 @@ import { NotificationPreferencesController } from './notification-preferences.co
 import { NotificationSettingsController } from './notification-settings.controller';
 import { WhatsAppWebhookController } from './whatsapp-webhook.controller';
 import { WhatsAppStatusService } from './whatsapp-status.service';
+import { WhatsAppEventsService } from './whatsapp-events.service';
 import { WhatsAppModule } from '../whatsapp/whatsapp.module';
 import { FcmModule } from '../fcm/fcm.module';
 import { StorageModule } from '../../common/storage/storage.module';
@@ -39,6 +40,7 @@ import { StorageModule } from '../../common/storage/storage.module';
     NotificationPreferenceService,
     NotificationSettingsService,
     WhatsAppStatusService,
+    WhatsAppEventsService,
   ],
   exports: [NotificationService, InAppNotificationService, NotificationSettingsService],
 })

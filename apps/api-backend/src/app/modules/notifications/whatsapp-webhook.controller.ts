@@ -17,8 +17,9 @@ import { SkipThrottle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { Public } from '../../common/decorators/public.decorator';
 import { MaintenanceExempt } from '../platform-settings/maintenance-exempt.decorator';
+import { WhatsAppEventsService } from './whatsapp-events.service';
 import { WhatsAppStatusService } from './whatsapp-status.service';
-import { safeEqual, verifyMetaSignature } from './whatsapp-webhook.util';
+import { extractEvents, safeEqual, verifyMetaSignature } from './whatsapp-webhook.util';
 
 /**
  * Meta WhatsApp webhook — no JWT (Meta calls it), so every request is authenticated here instead:
@@ -29,7 +30,8 @@ import { safeEqual, verifyMetaSignature } from './whatsapp-webhook.util';
  * Configure in Meta → App → WhatsApp → Configuration:
  *   Callback URL  https://<api-domain>/api/webhooks/whatsapp
  *   Verify token  the value of META_WA_WEBHOOK_VERIFY_TOKEN
- *   Webhook field `messages` (subscribe)
+ *   Webhook fields (subscribe): `messages` (delivery reports), `message_template_status_update`,
+ *   `phone_number_quality_update`, `account_update`. Any other field is acknowledged and ignored.
  *
  * Not throttled and exempt from maintenance mode: Meta delivers reports in bursts and retries refusals for days.
  */
@@ -37,7 +39,10 @@ import { safeEqual, verifyMetaSignature } from './whatsapp-webhook.util';
 export class WhatsAppWebhookController {
   private readonly logger = new Logger(WhatsAppWebhookController.name);
 
-  constructor(private readonly statuses: WhatsAppStatusService) {}
+  constructor(
+    private readonly statuses: WhatsAppStatusService,
+    private readonly events: WhatsAppEventsService,
+  ) {}
 
   @Get()
   @Public()
@@ -74,7 +79,22 @@ export class WhatsAppWebhookController {
       throw new ForbiddenException();
     }
 
-    const matched = await this.statuses.handle(body);
+    // Authenticated. From here on the answer is always 200 — a failure inside one event is logged, never surfaced to Meta.
+    let matched = 0;
+    for (const ev of extractEvents(body)) {
+      try {
+        if (ev.field === 'messages') {
+          // Only delivery reports (statuses) are used; inbound customer messages are out of scope and never read.
+          matched += await this.statuses.handleEvent(ev);
+        } else if (this.events.handles(ev.field)) {
+          await this.events.handle(ev);
+        } else {
+          this.logger.debug(`WhatsApp webhook field "${ev.field}" ignored`);
+        }
+      } catch (err) {
+        this.logger.warn(`WhatsApp webhook "${ev.field}" event failed: ${(err as Error)?.message ?? String(err)}`);
+      }
+    }
     return { received: true, matched };
   }
 }

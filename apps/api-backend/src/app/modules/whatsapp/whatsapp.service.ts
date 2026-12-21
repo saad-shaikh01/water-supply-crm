@@ -9,6 +9,15 @@ import { WhatsAppAccountService } from './whatsapp-account.service';
 import { templateNameFor } from './templates/template-catalog';
 import { isLegacyVendor } from '../../common/tenant-gate/legacy-vendor-gate';
 
+/** Which sender carried a message — persisted on NotificationLog so webhook events can be tied back to it. */
+export interface SenderInfo {
+  /** null on the platform (env) route — it has no account row. */
+  accountId: string | null;
+  phoneNumberId: string | null;
+}
+
+export type SendResultWithSender = SendResult & Partial<SenderInfo>;
+
 /**
  * Every send takes the owning `vendorId` first and is routed per vendor (WhatsAppAccountService.routeFor):
  * the vendor's own READY WhatsApp account when it has one; otherwise the platform number ONLY while the
@@ -46,6 +55,18 @@ export class WhatsAppService {
   /** Side-effect-free: could a message for this vendor leave right now (its own account, or an allowed platform fallback)? */
   canSendFor(vendorId?: string | null): Promise<boolean> {
     return this.accounts.canSend(vendorId);
+  }
+
+  /** Side-effect-free: the sender a message for this vendor would leave from (null when blocked). */
+  async senderFor(vendorId?: string | null): Promise<SenderInfo | null> {
+    const route = await this.accounts.routeFor(vendorId, 'sender-lookup', true);
+    return route ? this.senderOf(route) : null;
+  }
+
+  private senderOf(route: NonNullable<Awaited<ReturnType<WhatsAppAccountService['routeFor']>>>): SenderInfo {
+    return route.source === 'ACCOUNT'
+      ? { accountId: route.accountId ?? null, phoneNumberId: route.creds?.phoneNumberId ?? null }
+      : { accountId: null, phoneNumberId: process.env['META_WA_PHONE_NUMBER_ID'] || null };
   }
 
   /** `scope` gives a message family its own 1-per-minute slot (default: the shared one). */
@@ -101,7 +122,7 @@ export class WhatsAppService {
     document?: { buffer: Buffer; filename: string },
     imageUrl?: string,
     rateLimitScope?: string,
-  ): Promise<SendResult> {
+  ): Promise<SendResultWithSender> {
     const prep = await this.prepareTemplateSend(vendorId, phone, templateName, rateLimitScope);
     if (prep.ok === false) return { ok: false, retryable: false, stage: 'config', reason: prep.reason };
 
@@ -111,7 +132,7 @@ export class WhatsAppService {
       await this.cache.set(prep.rateLimitKey, true, this.RATE_LIMIT_TTL);
     }
 
-    return result;
+    return { ...result, ...this.senderOf(prep.route) };
   }
 
   /** Routing, brand suffix, template-approval and rate-limit checks shared by both template send paths. */

@@ -360,6 +360,10 @@ model Vendor {
   invoices                   Invoice[]
   announcementTargets        AnnouncementVendor[]
   whatsappAccountId          String?
+  // Brand suffix for this vendor's WhatsApp template names (`<base>_<suffix>`). Lives on the VENDOR (not the
+  // account) because several vendors can share one account/WABA and each needs its own template names.
+  // null = the plain names (Blue Ice). Unique per WABA among the vendors linked to it (enforced in the service).
+  whatsappTemplateSuffix     String?
   // Set when the vendor admin presses "Go live" on the onboarding checklist. Until then (and while the
   // gate enforces) no customer-facing WhatsApp leaves for this vendor. Every vendor that existed when
   // this column was added was backfilled as live, so nothing changes for them.
@@ -464,6 +468,12 @@ enum WhatsAppAccountStatus {
   SUSPENDED
 }
 
+// How the account's credentials were obtained: pasted by hand, or Meta Embedded Signup (OAuth code exchange).
+enum WhatsAppConnectionMethod {
+  MANUAL
+  EMBEDDED_SIGNUP
+}
+
 model WhatsAppAccount {
   id                String                @id @default(uuid())
   label             String
@@ -482,7 +492,10 @@ model WhatsAppAccount {
   // Several brands can run on one WhatsApp Business Account (one WABA, several numbers); template names
   // are per-WABA, so every brand but the first uses `<base>_<suffix>` (e.g. delivery_receipt_lorem).
   // null = the plain Blue Ice names (delivery_receipt, …).
+  // DEPRECATED: the live suffix is Vendor.whatsappTemplateSuffix (per vendor, so vendors sharing this account
+  // get different template names). Kept for rollback/back-fill only; routing falls back to it when a vendor has none.
   templateSuffix    String?
+  connectionMethod  WhatsAppConnectionMethod @default(MANUAL)
   templatesSyncedAt DateTime?
   createdAt         DateTime              @default(now())
   updatedAt         DateTime              @updatedAt
@@ -2071,6 +2084,9 @@ model NotificationLog {
   // Structured failure info (null on older rows, which only have the free-text lastError).
   errorCode        String? // Meta error code ("132001") or network cause ("ECONNRESET")
   errorStage       String? // config | upload | message — where the send stopped
+  // Which sender actually carried the message (null on older rows / the platform env route has no account).
+  accountId        String? // WhatsAppAccount.id — no FK on purpose: the log outlives the account
+  phoneNumberId    String? // Meta phone-number id the send went out from; webhook events carry the same id
   retryable        Boolean? // true = provably never reached WhatsApp, so re-sending cannot duplicate it
   // What Meta reports AFTER accepting the message (delivery webhook) — "SENT" above only means accepted.
   waMessageId      String? // Meta's message id (wamid); the key delivery webhooks are matched on
@@ -2087,6 +2103,7 @@ model NotificationLog {
   @@index([createdAt])
   @@index([waMessageId])
   @@index([retryOfId])
+  @@index([phoneNumberId])
 }
 
 // ──────────────────────────────────────────────────────────────────────────────

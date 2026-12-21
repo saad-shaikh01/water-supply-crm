@@ -339,20 +339,28 @@ describe('WhatsAppAccountService', () => {
     });
 
     it('two brands on one WABA cannot both use the plain names or the same suffix', async () => {
-      prisma.vendor.findUnique.mockResolvedValue({ id: 'v-lorem', name: 'Lorem', whatsappAccount: null });
-      prisma.whatsAppAccount.findFirst.mockResolvedValueOnce({ label: 'Blue Ice' }); // suffix clash on this WABA
+      prisma.vendor.findUnique.mockResolvedValue({ id: 'v-lorem', name: 'Lorem', whatsappTemplateSuffix: null, whatsappAccount: null });
+      // another vendor already on this WABA uses the plain names
+      prisma.vendor.findMany.mockResolvedValueOnce([{ whatsappTemplateSuffix: null, whatsappAccount: { templateSuffix: null } }]);
       await expect(service.connect('v-lorem', { ...dto, templateSuffix: undefined }, actor)).rejects.toBeInstanceOf(ConflictException);
-      prisma.whatsAppAccount.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+      prisma.vendor.findMany.mockResolvedValue([]);
       await service.connect('v-lorem', { ...dto, templateSuffix: 'lorem' }, actor);
-      expect(prisma.whatsAppAccount.create.mock.calls.at(-1)[0].data.templateSuffix).toBe('lorem');
+      // the suffix is a VENDOR setting now, not written on the (shareable) account
+      expect(prisma.vendor.update.mock.calls.at(-1)[0]).toEqual({ where: { id: 'v-lorem' }, data: { whatsappAccountId: 'acc-new', whatsappTemplateSuffix: 'lorem' } });
+      expect(prisma.whatsAppAccount.create.mock.calls.at(-1)[0].data.templateSuffix).toBeUndefined();
     });
 
-    it('updateSettings: a shared sender is the platform admin’s to change', async () => {
-      prisma.vendor.findUnique.mockResolvedValue({ id: 'v-lorem', name: 'Lorem', whatsappAccount: acctRow({ wabaId: '1000' }) });
+    it('updateSettings: the suffix is the vendor’s own setting — no platform admin needed, even on a shared sender', async () => {
+      prisma.vendor.findUnique.mockResolvedValue({ id: 'v-lorem', name: 'Lorem', whatsappTemplateSuffix: null, whatsappAccount: acctRow({ wabaId: '1000' }) });
       prisma.vendor.count.mockResolvedValue(1);
-      await expect(service.updateSettings('v-lorem', { templateSuffix: 'lorem' }, actor)).rejects.toBeInstanceOf(ForbiddenException);
-      await service.updateSettings('v-lorem', { templateSuffix: 'lorem' }, actor, { isSuperAdmin: true });
-      expect(prisma.whatsAppAccount.update).toHaveBeenCalledWith({ where: { id: 'acc-1' }, data: { templateSuffix: 'lorem' } });
+      await service.updateSettings('v-lorem', { templateSuffix: 'lorem' }, actor);
+      expect(prisma.vendor.update).toHaveBeenCalledWith({ where: { id: 'v-lorem' }, data: { whatsappTemplateSuffix: 'lorem' } });
+    });
+
+    it('credential edits on a shared sender are still the platform admin’s', async () => {
+      prisma.vendor.findUnique.mockResolvedValue({ id: 'v-lorem', name: 'Lorem', whatsappTemplateSuffix: null, whatsappAccount: acctRow({ wabaId: '1000' }) });
+      prisma.vendor.count.mockResolvedValue(1);
+      await expect(service.connect('v-lorem', dto, actor)).rejects.toBeInstanceOf(ForbiddenException);
     });
   });
 

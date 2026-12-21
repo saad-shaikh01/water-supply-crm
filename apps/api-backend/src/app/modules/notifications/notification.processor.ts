@@ -3,7 +3,7 @@ import { Logger } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { QUEUE_NAMES, JOB_NAMES } from '@water-supply-crm/queue';
 import { PrismaService } from '@water-supply-crm/database';
-import { WhatsAppService } from '../whatsapp/whatsapp.service';
+import { SenderInfo, WhatsAppService } from '../whatsapp/whatsapp.service';
 import { DeliveryReceiptPdfService } from '../whatsapp/delivery-receipt-pdf.service';
 import { CloudTemplateNames } from '../whatsapp/templates/cloud-template-names';
 import { FcmService } from '../fcm/fcm.service';
@@ -17,6 +17,8 @@ import type { SendFailure } from '../whatsapp/providers/whatsapp-provider.interf
 interface SendContext {
   messageId?: string;
   failure?: SendFailure;
+  /** The sender (account + Meta phone-number id) the message left from. */
+  sender?: SenderInfo | null;
 }
 
 /**
@@ -99,7 +101,7 @@ export class NotificationProcessor extends WorkerHost {
         'FAILED',
         queuedAt,
         err?.message ?? 'Unknown error',
-        err instanceof TransientSendError ? { failure: err.failure } : ctx,
+        err instanceof TransientSendError ? { failure: err.failure, sender: ctx.sender } : ctx,
       );
       throw err;
     }
@@ -126,6 +128,7 @@ export class NotificationProcessor extends WorkerHost {
       case JOB_NAMES.SEND_WHATSAPP: {
         const { phoneNumber, message, entityType, entityId, vendorId } = job.data;
         if (!(await this.whatsapp.canSendFor(vendorId))) return VENDOR_BLOCKED_REASON;
+        ctx.sender = await this.lookupSender(vendorId);
         const sent = await this.whatsapp.sendMessage(vendorId, phoneNumber, message);
         if (sent) {
           this.logger.log(`WhatsApp sent to ${phoneNumber}`);
@@ -149,6 +152,7 @@ export class NotificationProcessor extends WorkerHost {
         };
         if (!(await this.whatsapp.canSendFor(vendorId))) return VENDOR_BLOCKED_REASON;
         const result = await this.whatsapp.sendTemplateDetailed(vendorId, phoneNumber, templateName, bodyParams);
+        ctx.sender = this.senderFromResult(result);
         if (result.ok === true) {
           ctx.messageId = result.messageId;
           this.logger.log(`WhatsApp template "${templateName}" sent to ${phoneNumber}`);
@@ -181,6 +185,7 @@ export class NotificationProcessor extends WorkerHost {
           override?.bodyParams ?? [receiptData['customerName'] as string, receiptData['customerCode'] as string, formattedDeliveryDate],
           { buffer: pdfBuffer, filename },
         );
+        ctx.sender = this.senderFromResult(result);
         if (result.ok === true) {
           ctx.messageId = result.messageId;
           this.logger.log(`WhatsApp PDF sent to ${phoneNumber}`);
@@ -221,6 +226,7 @@ export class NotificationProcessor extends WorkerHost {
           ? CloudTemplateNames.DELIVERY_UNSUCCESSFUL_PHOTO
           : CloudTemplateNames.DELIVERY_UNSUCCESSFUL;
 
+        ctx.sender = await this.lookupSender(vendorId);
         const sent = await this.whatsapp.sendTemplate(
           vendorId,
           phoneNumber,
@@ -248,6 +254,21 @@ export class NotificationProcessor extends WorkerHost {
         this.logger.warn(`Unknown notification job: ${job.name}`);
         return null;
     }
+  }
+
+  /** Best-effort: a sender lookup problem must never affect a send or its log row. */
+  private async lookupSender(vendorId?: string | null): Promise<SenderInfo | null> {
+    try {
+      return (await this.whatsapp.senderFor(vendorId)) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private senderFromResult(result: { accountId?: string | null; phoneNumberId?: string | null }): SenderInfo | null {
+    return result.phoneNumberId !== undefined || result.accountId !== undefined
+      ? { accountId: result.accountId ?? null, phoneNumberId: result.phoneNumberId ?? null }
+      : null;
   }
 
   private describeFailure(f: { reason: string; code?: string | number }): string {
@@ -289,6 +310,8 @@ export class NotificationProcessor extends WorkerHost {
           lastError: error,
           errorCode: ctx.failure?.code !== undefined && ctx.failure?.code !== null ? String(ctx.failure.code) : null,
           errorStage: ctx.failure?.stage ?? null,
+          accountId: ctx.sender?.accountId ?? null,
+          phoneNumberId: ctx.sender?.phoneNumberId ?? null,
           retryable: ctx.failure ? ctx.failure.retryable : null,
           waMessageId: status === 'SENT' ? (ctx.messageId ?? null) : null,
           // Set when this row is the outcome of a retry from the log page, so the original row can show it.

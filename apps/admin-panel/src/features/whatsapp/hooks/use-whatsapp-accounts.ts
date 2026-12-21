@@ -30,7 +30,8 @@ function useInvalidate() {
 export function useAssignVendor(onConflict?: (vars: { id: string; vendorId: string }) => void) {
   const invalidate = useInvalidate();
   return useMutation({
-    mutationFn: (v: { id: string; vendorId: string; replace?: boolean }) => whatsappApi.assign(v.id, v.vendorId, v.replace),
+    mutationFn: (v: { id: string; vendorId: string; replace?: boolean; templateSuffix?: string }) =>
+      v.templateSuffix ? whatsappApi.assign(v.id, v.vendorId, v.replace, v.templateSuffix) : whatsappApi.assign(v.id, v.vendorId, v.replace),
     onSuccess: () => {
       invalidate();
       toast.success('Vendor assigned to WhatsApp account');

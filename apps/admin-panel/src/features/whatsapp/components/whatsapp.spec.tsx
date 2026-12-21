@@ -15,7 +15,7 @@ const api = whatsappApi as unknown as Record<'assignable' | 'assign' | 'unassign
 
 const account: WhatsAppAccountRow = {
   id: 'acc1', label: 'Main line', wabaId: 'w', phoneNumberId: 'p', displayNumber: '+92 300 0000000', verifiedName: 'Aqua Co',
-  status: 'READY', qualityRating: 'GREEN', lastHealthCheckAt: null, lastHealthError: null, templateSuffix: null, templatesSyncedAt: null,
+  status: 'READY', qualityRating: 'GREEN', lastHealthCheckAt: null, lastHealthError: null, templateSuffix: null, mode: 'DEDICATED', connectionMethod: 'MANUAL', templatesSyncedAt: null,
   vendors: [{ id: 'v1', name: 'Aqua One', isActive: true }],
 };
 const pagination = { page: 1, limit: 20, total: 1, onPageChange: jest.fn(), onLimitChange: jest.fn() };
@@ -25,6 +25,14 @@ describe('AccountsTable', () => {
     renderWithQuery(<AccountsTable rows={[account]} pagination={pagination} />);
     expect(screen.getByText('Main line')).toBeTruthy();
     expect(screen.getByTestId('vendor-chip').textContent).toContain('Aqua One');
+  });
+
+  it('shows the server-derived mode (shared vs dedicated)', () => {
+    const shared: WhatsAppAccountRow = { ...account, id: 'acc2', label: 'Shared line', mode: 'SHARED', connectionMethod: 'EMBEDDED_SIGNUP' };
+    renderWithQuery(<AccountsTable rows={[account, shared]} pagination={pagination} />);
+    const badges = screen.getAllByTestId('mode-badge').map((b) => b.textContent);
+    expect(badges).toEqual(['Dedicated', 'Shared']);
+    expect(screen.getByText('Embedded Signup')).toBeTruthy();
   });
 
   it('unassign requires confirmation and states the account is not deleted', async () => {

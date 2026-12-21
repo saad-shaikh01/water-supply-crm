@@ -8,6 +8,7 @@ import { AlertTriangle, CheckCircle2, Link2, Loader2, PlugZap, RefreshCw, Shield
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from '@water-supply-crm/ui';
 import { useCan } from '../../authz/hooks/use-can';
 import type { WhatsAppAccountStatus } from '../api/whatsapp-account.api';
+import { EmbeddedSignupButton } from './embedded-signup-button';
 import {
   useConnectWhatsApp,
   useDisconnectWhatsApp,
@@ -75,6 +76,7 @@ export function WhatsAppAccountEditor({ vendorId, isSuperAdmin = false }: { vend
   const link = useLinkWhatsApp(vendorId ?? '');
   const importPlatform = useImportPlatformWhatsApp(vendorId ?? '');
   const [linkId, setLinkId] = useState('');
+  const [linkSuffix, setLinkSuffix] = useState('');
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
 
   const form = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: { wabaId: '', phoneNumberId: '', accessToken: '', label: '' } });
@@ -124,6 +126,8 @@ export function WhatsAppAccountEditor({ vendorId, isSuperAdmin = false }: { vend
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               Sender details {status && <Badge variant="secondary">{status.text}</Badge>}
+              <Badge variant="outline" data-testid="wa-mode">{acct.mode === 'SHARED' ? 'Shared number' : 'Dedicated number'}</Badge>
+              {acct.connectionMethod === 'EMBEDDED_SIGNUP' && <Badge variant="outline">Embedded Signup</Badge>}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -139,7 +143,7 @@ export function WhatsAppAccountEditor({ vendorId, isSuperAdmin = false }: { vend
               <p className="rounded-lg bg-accent/40 p-3 text-xs text-muted-foreground">
                 This number is shared with {acct.sharedCount} other brand{acct.sharedCount > 1 ? 's' : ''}
                 {isSuperAdmin && acct.sharedWith.length > 0 ? `: ${acct.sharedWith.map((v) => v.name).join(', ')}` : ''}.
-                {!isSuperAdmin && ' Only the platform administrator can change it.'}
+                {!isSuperAdmin && ' Only the platform administrator can change the number\'s credentials — you can still set your own template suffix below.'}
               </p>
             )}
             {editable && (
@@ -186,6 +190,8 @@ export function WhatsAppAccountEditor({ vendorId, isSuperAdmin = false }: { vend
                 </Banner>
               </div>
             )}
+            <EmbeddedSignupButton vendorId={vendorId} disabled={busy || !view.keyConfigured} />
+            <p className="my-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Or enter the credentials manually</p>
             <form
               onSubmit={handleSubmit((v) =>
                 connect.mutate({ wabaId: v.wabaId, phoneNumberId: v.phoneNumberId, accessToken: v.accessToken, ...(v.label.trim() ? { label: v.label.trim() } : {}) }, { onSuccess: () => reset() }),
@@ -242,11 +248,23 @@ export function WhatsAppAccountEditor({ vendorId, isSuperAdmin = false }: { vend
                   .filter((a) => a.id !== acct?.id)
                   .map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.label} — {a.displayNumber ?? a.phoneNumberId} ({a.vendors.map((v) => v.name).join(', ') || 'unused'})
+                      {a.label} — {a.displayNumber ?? a.phoneNumberId} ({a.vendors.map((v) => v.name).join(', ') || 'unused'}{a.mode === 'SHARED' ? ' · shared' : ''})
                     </option>
                   ))}
               </select>
-              <Button type="button" variant="outline" disabled={!linkId || link.isPending} onClick={() => link.mutate(linkId, { onSuccess: () => setLinkId('') })}>
+              <input
+                aria-label="Template suffix for this vendor (optional)"
+                value={linkSuffix}
+                onChange={(e) => setLinkSuffix(e.target.value.toLowerCase())}
+                placeholder="suffix (optional)"
+                className="h-11 w-full rounded-md border border-border/50 bg-accent/30 px-3 font-mono text-sm sm:w-44"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!linkId || link.isPending}
+                onClick={() => link.mutate({ accountId: linkId, templateSuffix: linkSuffix.trim() || undefined }, { onSuccess: () => { setLinkId(''); setLinkSuffix(''); } })}
+              >
                 {link.isPending ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Link2 className="mr-1.5 h-4 w-4" />} Link
               </Button>
             </div>

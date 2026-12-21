@@ -27,7 +27,7 @@ export class PlatformWhatsAppController {
   @Post(':id/assign')
   @Throttle({ short: { ttl: 2000, limit: 2 }, medium: { ttl: 60000, limit: 10 } })
   assign(@CurrentUser() user: AuthUser, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: AssignVendorDto) {
-    return this.accounts.assignVendor(id, dto.vendorId, { replace: dto.replace }, user);
+    return this.accounts.assignVendor(id, dto.vendorId, { replace: dto.replace, templateSuffix: dto.templateSuffix }, user);
   }
 
   @Post(':id/unassign')

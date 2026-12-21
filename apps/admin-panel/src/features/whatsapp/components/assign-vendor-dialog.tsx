@@ -17,6 +17,7 @@ export function AssignVendorDialog({ account, onClose }: Props) {
   const [q, setQ] = useState('');
   const [vendorId, setVendorId] = useState('');
   const [replaceFor, setReplaceFor] = useState<string | null>(null);
+  const [suffix, setSuffix] = useState('');
 
   useEffect(() => {
     const t = setTimeout(() => setQ(search), 300);
@@ -27,6 +28,7 @@ export function AssignVendorDialog({ account, onClose }: Props) {
       setSearch('');
       setQ('');
       setVendorId('');
+      setSuffix('');
       setReplaceFor(null);
     }
   }, [account]);
@@ -36,7 +38,7 @@ export function AssignVendorDialog({ account, onClose }: Props) {
 
   const submit = (replace?: boolean) => {
     if (!account || !vendorId) return;
-    assign.mutate({ id: account.id, vendorId, replace }, { onSuccess: onClose, onSettled: () => replace && setReplaceFor(null) });
+    assign.mutate({ id: account.id, vendorId, replace, templateSuffix: suffix.trim() || undefined }, { onSuccess: onClose, onSettled: () => replace && setReplaceFor(null) });
   };
 
   return (
@@ -63,6 +65,13 @@ export function AssignVendorDialog({ account, onClose }: Props) {
                 ))}
               </NativeSelect>
               {vendors.data && vendors.data.length === 0 && <p className="text-xs text-muted-foreground">No vendors without a WhatsApp account.</p>}
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="wa-vendor-suffix">Template suffix (optional)</Label>
+              <Input id="wa-vendor-suffix" value={suffix} onChange={(e) => setSuffix(e.target.value.toLowerCase())} placeholder="e.g. lorem" className="font-mono" />
+              <p className="text-xs text-muted-foreground">
+                Needed when another brand on this WhatsApp Business Account already uses the plain template names. The vendor can also change it later.
+              </p>
             </div>
           </div>
           <DialogFooter>

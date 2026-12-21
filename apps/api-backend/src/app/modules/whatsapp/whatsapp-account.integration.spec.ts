@@ -87,10 +87,16 @@ describeDb('WhatsApp accounts (real Postgres)', () => {
     await accounts.connect(a.id, c, actor);
     await expect(accounts.connect(b.id, c, actor)).rejects.toThrow(/already connected/);
 
-    const view = await accounts.linkVendor(b.id, (await prisma.vendor.findUniqueOrThrow({ where: { id: a.id } })).whatsappAccountId as string, actor);
+    const sharedId = (await prisma.vendor.findUniqueOrThrow({ where: { id: a.id } })).whatsappAccountId as string;
+    // a already uses the plain template names on this WABA, so b must bring its own suffix
+    await expect(accounts.linkVendor(b.id, sharedId, actor)).rejects.toThrow(/plain template names/);
+    const view = await accounts.linkVendor(b.id, sharedId, actor, 'sisterb');
     expect(view.account?.phoneNumberId).toBe(c.phoneNumberId);
-    // b now sends via a's sender; a is told it is shared and cannot change it alone
+    expect(view.account?.mode).toBe('SHARED');
+    // b now sends via a's sender under ITS OWN template name; a keeps the plain one. a cannot change the sender alone.
     await whatsapp.sendTemplate(b.id, '923009876543', 't', ['x']);
+    expect(provider.sendTemplate).toHaveBeenLastCalledWith('923009876543', 't_sisterb', ['x'], undefined, undefined, expect.objectContaining({ phoneNumberId: c.phoneNumberId }));
+    await whatsapp.sendTemplate(a.id, '923009876543', 't', ['x']);
     expect(provider.sendTemplate).toHaveBeenLastCalledWith('923009876543', 't', ['x'], undefined, undefined, expect.objectContaining({ phoneNumberId: c.phoneNumberId }));
     await expect(accounts.connect(a.id, creds(3), actor)).rejects.toThrow(/shared with other brands/);
   });
@@ -111,7 +117,7 @@ describeDb('WhatsApp accounts (real Postgres)', () => {
     const b = await mkVendor('d2');
     await accounts.connect(a.id, creds(4), actor);
     const accountId = (await prisma.vendor.findUniqueOrThrow({ where: { id: a.id } })).whatsappAccountId as string;
-    await accounts.linkVendor(b.id, accountId, actor);
+    await accounts.linkVendor(b.id, accountId, actor, 'sisterd');
 
     await accounts.disconnect(b.id, actor, { isSuperAdmin: true });
     expect(await prisma.whatsAppAccount.count({ where: { id: accountId } })).toBe(1);

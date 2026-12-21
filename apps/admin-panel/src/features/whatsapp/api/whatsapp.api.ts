@@ -6,6 +6,9 @@ import { apiClient, unwrap } from '../../../lib/api';
  */
 export type WhatsAppStatus = 'NOT_CONFIGURED' | 'READY' | 'TOKEN_INVALID' | 'SUSPENDED';
 
+export type WhatsAppMode = 'SHARED' | 'DEDICATED';
+export type WhatsAppConnectionMethod = 'MANUAL' | 'EMBEDDED_SIGNUP';
+
 export interface AssignedVendor {
   id: string;
   name: string;
@@ -24,6 +27,9 @@ export interface WhatsAppAccountRow {
   lastHealthCheckAt: string | null;
   lastHealthError: string | null;
   templateSuffix: string | null;
+  /** Derived by the server (never stored): SHARED when more than one vendor uses the sender. */
+  mode: WhatsAppMode;
+  connectionMethod: WhatsAppConnectionMethod;
   templatesSyncedAt: string | null;
   vendors: AssignedVendor[];
 }
@@ -49,8 +55,14 @@ export const whatsappApi = {
   list: (params: WhatsAppQuery) => unwrap(apiClient.get<WhatsAppListResponse>('/platform/whatsapp-accounts', { params })),
   assignable: (q?: string) =>
     unwrap(apiClient.get<AssignableVendor[]>('/platform/whatsapp-accounts/assignable-vendors', { params: q ? { q } : undefined })),
-  assign: (id: string, vendorId: string, replace?: boolean) =>
-    unwrap(apiClient.post<WhatsAppAccountRow>(`/platform/whatsapp-accounts/${id}/assign`, { vendorId, ...(replace ? { replace: true } : {}) })),
+  assign: (id: string, vendorId: string, replace?: boolean, templateSuffix?: string) =>
+    unwrap(
+      apiClient.post<WhatsAppAccountRow>(`/platform/whatsapp-accounts/${id}/assign`, {
+        vendorId,
+        ...(replace ? { replace: true } : {}),
+        ...(templateSuffix ? { templateSuffix } : {}),
+      }),
+    ),
   unassign: (id: string, vendorId: string) =>
     unwrap(apiClient.post<WhatsAppAccountRow>(`/platform/whatsapp-accounts/${id}/unassign`, { vendorId })),
   verify: (id: string) => unwrap(apiClient.post<WhatsAppAccountRow>(`/platform/whatsapp-accounts/${id}/verify`)),

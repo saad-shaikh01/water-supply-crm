@@ -379,3 +379,47 @@ The risk is real: P0 is fail-closed and P2 moves credentials from env to DB. Rul
    copy templates; Refresh status) -> checklist -> Go live. Before "Go live" a reminder/receipt for that vendor is skipped (Notification Logs show
    the reason); its PDFs carry only that vendor's details.
 7. **Kill switch** if anything misbehaves: `WHATSAPP_GUARD_MODE=off` + restart (legacy single-number behaviour; PDFs keep the DB profile).
+
+## 16. Hybrid multi-tenant WhatsApp (shared + dedicated senders, Embedded Signup, webhook v2)
+
+Status: implemented, **not committed**, migration `20261221000000_whatsapp_hybrid_multitenant` **not applied** (owner applies it).
+
+**Modes (derived, never stored).** An account used by more than one vendor is `SHARED`, otherwise `DEDICATED`. Vendors on a shared account
+share the *number* and the WABA, but never template names or brand wording: the template suffix is now a **vendor** setting
+(`Vendor.whatsappTemplateSuffix`; `WhatsAppAccount.templateSuffix` is deprecated and only a fallback). Among the vendors on one WABA at most one
+may keep the plain names (no suffix) and every other suffix must be unique — enforced when a suffix is saved and when a vendor is linked/assigned
+(HTTP 409). Link/assign accept an optional `templateSuffix` so a colliding vendor can be linked in one step.
+
+**Audit trail.** `NotificationLog.accountId` / `phoneNumberId` record which sender carried each message (platform env route: env phone number id,
+`accountId` null). The webhook compares a delivery report's phone number to it (warn-only).
+
+**Webhook v2** (`POST /api/webhooks/whatsapp`, signature enforced exactly as before, always 200 once authenticated):
+`messages` -> delivery reports; `message_template_status_update` -> mirrors the status into `WhatsAppTemplate` for every account on that WABA and
+clears the template cache; `phone_number_quality_update` / `account_update` -> re-verify the accounts on that WABA. Any other field (inbound message
+content, `history`, `smb_*`) is acknowledged and ignored — inbound customer messages are out of scope.
+
+**Embedded Signup V4 (Coexistence).** Vendor dashboard -> Settings -> WhatsApp -> "Connect with WhatsApp Business" (the manual token form stays as a
+fallback). The browser sends `{code, wabaId, phoneNumberId}` to `POST /whatsapp/account/embedded-signup` (super admin:
+`POST /vendors/:id/whatsapp-account/embedded-signup`); the server exchanges the code (`META_APP_ID` + `META_WA_APP_SECRET`), verifies the number, stores
+the token sealed (`connectionMethod = EMBEDDED_SIGNUP`) and subscribes the app to the WABA (`POST /{waba_id}/subscribed_apps`). A failed subscription is
+reported ("webhooks need a retry"), not rolled back. The code and token are never logged, audited or returned. The number is **never registered** by this
+code (there is deliberately no phone-number registration call anywhere; a test guards the provider source).
+
+### Owner rollout: `WHATSAPP_GUARD_MODE` shadow -> enforce
+
+The code default stays `shadow`. Flip it only after the steps below; each step is reversible.
+
+1. **Confirm the allow-list.** `WHATSAPP_ALLOWED_VENDOR_IDS` must contain the Blue Ice vendor id (comma-separated for any other legacy vendor).
+2. **Review shadow logs** for a day or more: `grep "would BLOCK" <api log>`. Every vendor listed there *would* stop sending after the flip. The Blue Ice id
+   must never appear (nor `MISSING_VENDOR_ID`).
+3. **Connect/link the remaining vendors** that must keep sending: their own account (manual or Embedded Signup) or a link to a sister brand's shared
+   account (give each brand on a shared WABA its own suffix; run `scripts/whatsapp-shared-suffix-report.ts` — it must report no shared pair), then press
+   "Go live" for each. Create/approve their templates and press "Refresh status".
+4. **Flip:** set `WHATSAPP_GUARD_MODE=enforce` in the server env and restart the API.
+5. **Smoke-test two cases:** (a) Blue Ice — send a receipt and a reminder to your own phone, same template names, same sender as before; (b) a vendor that is
+   *not* allowed/connected — its message is skipped with the "WhatsApp not enabled for this vendor yet" reason in Notification Logs and nothing leaves the platform number.
+6. **Rollback:** set `WHATSAPP_GUARD_MODE=shadow` (or `off` as the kill switch) and restart. No data change is needed.
+
+### Meta-side steps (owner)
+- Webhook fields to subscribe on the App: `messages`, `message_template_status_update`, `phone_number_quality_update`, `account_update`.
+- Embedded Signup needs `META_APP_ID`, `META_WA_APP_SECRET` (server) and `NEXT_PUBLIC_META_APP_ID` + `NEXT_PUBLIC_META_ES_CONFIG_ID` (dashboard build).

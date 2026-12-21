@@ -140,12 +140,12 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
           </span>
         </div>
 
-        {data.canEdit && data.hasAccount && (
+        {canManage && data.canEdit && data.hasAccount && (
           <div className="rounded-xl border border-border/50 p-4">
             <Label className="text-sm font-semibold">Template name suffix</Label>
             <p className="mb-2 text-[11px] text-muted-foreground">
-              Leave empty unless several brands share ONE WhatsApp Business Account — then each brand after the first adds a short suffix (e.g. <span className="font-mono">lorem</span> →{' '}
-              <span className="font-mono">delivery_receipt_lorem</span>) so template names do not collide.
+              This is your own setting. Leave it empty unless several brands share ONE WhatsApp Business Account — then each brand after the first uses its own short suffix (e.g. <span className="font-mono">lorem</span> →{' '}
+              <span className="font-mono">delivery_receipt_lorem</span>) so template names and wording never collide with another brand.
             </p>
             <div className="flex gap-2">
               <Input value={suffixValue} onChange={(e) => setSuffix(e.target.value)} placeholder="(none)" className="h-10 max-w-xs bg-accent/30 border-border/50 font-mono" />
