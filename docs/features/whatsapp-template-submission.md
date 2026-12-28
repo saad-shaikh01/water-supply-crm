@@ -8,6 +8,7 @@ No migration. Deviations from the original plan, all deliberate:
 - Lock is in-process (per account) rather than Redis: Meta's unique-name rule + the pre-submit sync + "already exists" handling
   make a cross-process double submit harmless. No constructor change, so no existing wiring was touched.
 - The bulk button sends the exact list of names the user confirmed (not "whatever is missing now").
+- Wording (added same day, owner request): templates are submitted with NO business name by default (`renderNeutralBody`: "Thank you for choosing us."); the owner can switch a name on and TYPE it at submit time (`includeBrand` + `brandName`, 60 chars, no `{}*_~\``), so it can differ from Company Profile. No migration, no setting stored. Templates already on Meta are never changed by a new submit.
 - Resubmit of REJECTED templates (section 5.4 / 5.6, needs `WhatsAppTemplate.metaId` + migration) is NOT built — awaiting owner decision.
 Owner smoke test: one new vendor on a throwaway WABA -> Submit one text template -> appears PENDING in WhatsApp Manager -> Refresh
 status; then a DOCUMENT one (needs `META_APP_ID` on the server and a token with `whatsapp_business_management`).

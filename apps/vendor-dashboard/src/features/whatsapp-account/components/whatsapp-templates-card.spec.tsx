@@ -12,7 +12,7 @@ const api = whatsAppAccountApi as unknown as Record<'templates' | 'submitTemplat
 
 const item = (name: string, over: Partial<TemplateItem> = {}): TemplateItem => ({
   name, finalName: `${name}_lorem`, title: name, usedFor: 'x', required: true, internal: false, header: { type: 'NONE' },
-  body: 'Body', variables: [], sample: [], status: 'NOT_FOUND', rejectedReason: null, canSubmit: true, submitBlockedReason: null, ...over,
+  body: 'Thanks LOREM WATER.', rawBody: 'Thank you for choosing {{brand}}.', neutralBody: 'Thank you for choosing us.', variables: [], sample: [], status: 'NOT_FOUND', rejectedReason: null, canSubmit: true, submitBlockedReason: null, ...over,
 });
 
 const view = (over: Partial<TemplatesView> = {}): TemplatesView => ({
@@ -53,7 +53,7 @@ describe('WhatsAppTemplatesCard — submit to Meta', () => {
       data: { submitted: [{ name: 'balance_clear', finalName: 'balance_clear_lorem', status: 'PENDING' }], skipped: [], failed: [{ name: 'order_approved', finalName: 'order_approved_lorem', message: 'Invalid parameter' }], aborted: null, templates: view() },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
-    await waitFor(() => expect(api.submitTemplates).toHaveBeenCalledWith({ names: ['balance_clear', 'order_approved'] }, undefined));
+    await waitFor(() => expect(api.submitTemplates).toHaveBeenCalledWith({ names: ['balance_clear', 'order_approved'], includeBrand: false }, undefined));
     const result = await screen.findByTestId('submit-result');
     expect(result.textContent).toContain('balance_clear_lorem — pending');
     expect(result.textContent).toContain('order_approved_lorem — Invalid parameter');
@@ -108,6 +108,47 @@ describe('WhatsAppTemplatesCard — submit to Meta', () => {
     expect(note.textContent).toContain('_lorem');
   });
 
+  it('by default the text has NO business name: preview shows the neutral wording and the dialog says "none"', async () => {
+    setup(view());
+    fireEvent.click(await screen.findByText('order_approved'));
+    expect(screen.getByText('Thank you for choosing us.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Submit 2 missing/ }));
+    expect((await screen.findByTestId('confirm-wording')).textContent).toContain('none');
+  });
+
+  it('switching the name on pre-fills the profile name, lets the owner edit it, previews it and sends it', async () => {
+    setup(view());
+    fireEvent.click(await screen.findByLabelText(/Write my business name/));
+    const input = (await screen.findByLabelText('Business name in the message text')) as HTMLInputElement;
+    expect(input.value).toBe('LOREM WATER');
+    fireEvent.change(input, { target: { value: 'Arsalan Traders' } });
+    fireEvent.click(screen.getByText('order_approved'));
+    expect(screen.getByText('Thank you for choosing Arsalan Traders.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Submit 2 missing/ }));
+    expect((await screen.findByTestId('confirm-wording')).textContent).toContain('Arsalan Traders');
+    api.submitTemplates.mockResolvedValue({ data: { submitted: [], skipped: [], failed: [], aborted: null, templates: view() } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(api.submitTemplates).toHaveBeenCalledWith({ names: ['balance_clear', 'order_approved'], includeBrand: true, brandName: 'Arsalan Traders' }, undefined));
+  });
+
+  it('an empty or formatting-character name blocks submitting and says why', async () => {
+    setup(view());
+    fireEvent.click(await screen.findByLabelText(/Write my business name/));
+    const input = (await screen.findByLabelText('Business name in the message text')) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Ars*lan' } });
+    expect((await screen.findByRole('alert')).textContent).toContain('must not contain');
+    expect((screen.getByRole('button', { name: /Submit 2 missing/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(input, { target: { value: '   ' } });
+    expect((await screen.findByRole('alert')).textContent).toContain('Type the business name');
+    expect(api.submitTemplates).not.toHaveBeenCalled();
+  });
+
+  it('the wording control is hidden from users who cannot manage', async () => {
+    setup(view(), false);
+    await screen.findByText('balance_clear');
+    expect(screen.queryByTestId('wording-control')).toBeNull();
+  });
+
   it('a single template can be submitted from its own row (after confirmation)', async () => {
     setup(view());
     fireEvent.click(await screen.findByText('order_approved'));
@@ -116,6 +157,6 @@ describe('WhatsAppTemplatesCard — submit to Meta', () => {
     fireEvent.click(rowSubmit);
     expect(within(await screen.findByTestId('confirm-list')).getAllByRole('listitem')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
-    await waitFor(() => expect(api.submitTemplates).toHaveBeenCalledWith({ names: ['order_approved'] }, undefined));
+    await waitFor(() => expect(api.submitTemplates).toHaveBeenCalledWith({ names: ['order_approved'], includeBrand: false }, undefined));
   });
 });

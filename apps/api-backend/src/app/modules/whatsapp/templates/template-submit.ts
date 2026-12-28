@@ -1,4 +1,4 @@
-import { CatalogTemplate, renderTemplateBody } from './template-catalog';
+import { CatalogTemplate, renderNeutralBody, renderTemplateBody } from './template-catalog';
 
 /**
  * Builds the body of Meta's `POST /{waba-id}/message_templates` for one catalogue entry.
@@ -32,14 +32,24 @@ const MAX_HEADER_TEXT = 60;
 
 export class TemplateSubmitError extends Error {}
 
-export function buildSubmitPayload(t: CatalogTemplate, brand: string, finalName: string, headerHandle?: string): MetaTemplatePayload {
+/**
+ * `brand` = the business name written into the text, or `null` for wording with no name at all (the default the
+ * portal uses: "Thank you for choosing us.").
+ */
+export function buildSubmitPayload(t: CatalogTemplate, brand: string | null, finalName: string, headerHandle?: string): MetaTemplatePayload {
   if (!NAME_RE.test(finalName)) throw new TemplateSubmitError(`Invalid template name "${finalName}" (lowercase letters, digits and underscores only)`);
-  const cleanBrand = brand.replace(/\s+/g, ' ').trim();
-  if (!cleanBrand) throw new TemplateSubmitError('Business name is empty — set it in Company Profile first');
-  if (/[{}]/.test(cleanBrand)) throw new TemplateSubmitError('Business name must not contain curly braces');
   if (t.variables.length !== t.sample.length) throw new TemplateSubmitError(`Template "${t.name}": variables and samples do not match`);
 
-  const body = renderTemplateBody(t, cleanBrand);
+  let body: string;
+  if (brand === null) {
+    body = renderNeutralBody(t);
+  } else {
+    const cleanBrand = brand.replace(/\s+/g, ' ').trim();
+    if (!cleanBrand) throw new TemplateSubmitError('Business name is empty — type the name to use, or submit without a business name');
+    if (cleanBrand.length > 60) throw new TemplateSubmitError('Business name is too long for a template (60 characters at most)');
+    if (/[{}*_~`]/.test(cleanBrand)) throw new TemplateSubmitError('Business name must not contain { } * _ ~ or ` (WhatsApp would read them as formatting)');
+    body = renderTemplateBody(t, cleanBrand);
+  }
   if (body.length > MAX_BODY) throw new TemplateSubmitError(`Template "${t.name}" body is ${body.length} characters (Meta limit ${MAX_BODY}) — the business name is too long`);
   if (/^\s*\{\{\d+\}\}/.test(body) || /\{\{\d+\}\}\s*$/.test(body)) throw new TemplateSubmitError(`Template "${t.name}": Meta does not allow a variable at the very start or end of the body`);
 

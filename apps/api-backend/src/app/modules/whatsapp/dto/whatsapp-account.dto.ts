@@ -69,6 +69,21 @@ export class SubmitWhatsAppTemplatesDto {
   @IsOptional()
   @IsBoolean()
   includeOptional?: boolean;
+
+  /**
+   * Write a business name into the message text? Default false: wording with no name at all ("Thank you for choosing us.").
+   * true = use `brandName`, or the Company Profile name when `brandName` is omitted.
+   */
+  @IsOptional()
+  @IsBoolean()
+  includeBrand?: boolean;
+
+  /** The business name to write into the text (only with includeBrand). Typed at submit time, so it can differ from the profile. */
+  @IsOptional()
+  @Transform(trimOrUndefined)
+  @IsString()
+  @MaxLength(60)
+  brandName?: string;
 }
 
 export class LinkWhatsAppAccountDto {

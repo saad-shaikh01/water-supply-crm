@@ -386,8 +386,44 @@ describe('WhatsAppAccountService', () => {
 
     const required = TEMPLATE_CATALOG.filter((t) => t.required);
 
-    it('submits every REQUIRED template under THIS vendor’s suffix and brand, one create call each', async () => {
+    it('by default writes NO business name into the text; the suffix still keeps the template names apart', async () => {
       const res = await service.submitVendorTemplates('v-lorem', actor);
+      expect(res.submitted).toHaveLength(required.length);
+      const all = JSON.stringify(provider.createTemplate.mock.calls);
+      expect(all).not.toContain('LOREM WATER');
+      expect(all).not.toContain('Lorem Water');
+      expect(all).not.toContain('{{brand}}');
+      const reminder = provider.createTemplate.mock.calls.find((c) => c[2].name === 'balance_reminder_lorem')![2];
+      expect(reminder.components.at(-1).text).toContain('Thank you for choosing us.');
+      expect(audit.log.mock.calls[0][0].changes.after.businessNameInText).toBeNull();
+    });
+
+    it('includeBrand uses the name typed at submit time — it can differ from the Company Profile', async () => {
+      await service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'], includeBrand: true, brandName: 'Arsalan Traders' });
+      const text = provider.createTemplate.mock.calls[0][2].components.at(-1).text;
+      expect(text).toContain('Thank you for choosing Arsalan Traders.');
+      expect(text).not.toContain('LOREM WATER');
+      expect(audit.log.mock.calls[0][0].changes.after.businessNameInText).toBe('Arsalan Traders');
+    });
+
+    it('includeBrand without a typed name falls back to the Company Profile name', async () => {
+      await service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'], includeBrand: true });
+      expect(provider.createTemplate.mock.calls[0][2].components.at(-1).text).toContain('choosing LOREM WATER.');
+    });
+
+    it('a typed name is ignored unless includeBrand is on (no accidental name in the text)', async () => {
+      await service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'], brandName: 'Arsalan Traders' });
+      expect(provider.createTemplate.mock.calls[0][2].components.at(-1).text).toContain('choosing us.');
+    });
+
+    it('an unusable typed name (formatting characters) fails that template with a clear message and never reaches Meta', async () => {
+      const res = await service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'], includeBrand: true, brandName: 'Ars*lan' });
+      expect(res.failed[0].message).toMatch(/formatting/);
+      expect(provider.createTemplate).not.toHaveBeenCalled();
+    });
+
+    it('submits every REQUIRED template under THIS vendor’s suffix and brand, one create call each', async () => {
+      const res = await service.submitVendorTemplates('v-lorem', actor, { includeBrand: true });
       expect(res.submitted).toHaveLength(required.length);
       expect(res.failed).toEqual([]);
       expect(provider.createTemplate).toHaveBeenCalledTimes(required.length);
@@ -553,9 +589,9 @@ describe('WhatsAppAccountService', () => {
       });
 
       it('two brands on one WABA with different suffixes get different template names', async () => {
-        await service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'] });
+        await service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'], includeBrand: true });
         prisma.vendor.findUnique.mockResolvedValue(vendorRow({ id: 'v-dear', whatsappTemplateSuffix: 'dear', branding: { displayName: 'DEAR' } }));
-        await service.submitVendorTemplates('v-dear', actor, { names: ['balance_reminder'] });
+        await service.submitVendorTemplates('v-dear', actor, { names: ['balance_reminder'], includeBrand: true });
         const names = provider.createTemplate.mock.calls.map((c) => c[2].name);
         expect(names).toEqual(['balance_reminder_lorem', 'balance_reminder_dear']);
         expect(provider.createTemplate.mock.calls[1][2].components.at(-1).text).toContain('DEAR');
@@ -568,6 +604,15 @@ describe('WhatsAppAccountService', () => {
         id: 'acc-1', wabaId: '1000', status: 'READY', templateSuffix: null, templatesSyncedAt: new Date(),
         templates: [{ name: 'balance_reminder_lorem', status: 'APPROVED', rejectedReason: null }, { name: 'order_approved_lorem', status: 'REJECTED', rejectedReason: 'INVALID_FORMAT' }],
         ...over,
+      });
+
+      it('every item carries the raw text and the name-free text so the page can preview either choice', async () => {
+        prisma.vendor.findUnique.mockResolvedValue({ name: 'Lorem', whatsappTemplateSuffix: 'lorem', branding: { displayName: 'LOREM WATER' }, whatsappAccount: acctView() });
+        const item = (await service.getTemplates('v-lorem')).items.find((i) => i.name === 'balance_reminder')!;
+        expect(item.rawBody).toContain('{{brand}}');
+        expect(item.neutralBody).toContain('choosing us.');
+        expect(item.neutralBody).not.toContain('{{brand}}');
+        expect(item.body).toContain('choosing LOREM WATER.'); // unchanged for existing consumers
       });
 
       it('missing templates can be submitted; ones already on Meta say so', async () => {

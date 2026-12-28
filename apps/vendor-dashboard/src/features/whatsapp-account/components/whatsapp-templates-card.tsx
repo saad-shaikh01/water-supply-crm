@@ -42,7 +42,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
-function TemplateRow({ t, canManage, onSubmit }: { t: TemplateItem; canManage: boolean; onSubmit: (t: TemplateItem) => void }) {
+function TemplateRow({ t, bodyText, canManage, onSubmit }: { t: TemplateItem; bodyText: string; canManage: boolean; onSubmit: (t: TemplateItem) => void }) {
   const [open, setOpen] = useState(false);
   const st = STATUS_STYLE[t.status] ?? { label: t.status, className: 'bg-zinc-100 text-zinc-700' };
   const header = t.header.type === 'NONE' ? 'None' : t.header.type === 'TEXT' ? `Text — "${t.header.text}"` : `${t.header.type === 'DOCUMENT' ? 'Document (PDF)' : 'Image'} — upload any sample file`;
@@ -70,7 +70,7 @@ function TemplateRow({ t, canManage, onSubmit }: { t: TemplateItem; canManage: b
           </dl>
           <div>
             <p className="mb-1 text-xs text-muted-foreground">Body (copy exactly — line breaks matter)</p>
-            <pre className="whitespace-pre-wrap rounded-lg bg-accent/40 p-3 text-xs leading-relaxed">{t.body}</pre>
+            <pre className="whitespace-pre-wrap rounded-lg bg-accent/40 p-3 text-xs leading-relaxed">{bodyText}</pre>
           </div>
           <div>
             <p className="mb-1 text-xs text-muted-foreground">Variables &amp; sample values (Meta asks for a sample of each)</p>
@@ -87,7 +87,7 @@ function TemplateRow({ t, canManage, onSubmit }: { t: TemplateItem; canManage: b
               </Button>
             )}
             <CopyButton text={t.finalName} label="Copy name" />
-            <CopyButton text={t.body} label="Copy body" />
+            <CopyButton text={bodyText} label="Copy body" />
           </div>
           {canManage && !t.canSubmit && t.submitBlockedReason && <p className="text-[11px] text-muted-foreground">{t.submitBlockedReason}</p>}
         </div>
@@ -103,6 +103,9 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
   const submit = useSubmitWhatsAppTemplates(vendorId);
   const [suffix, setSuffix] = useState<string | null>(null);
   const [includeOptional, setIncludeOptional] = useState(false);
+  // Wording: by default NO business name in the text. The owner can switch it on and type the name right before submitting.
+  const [useName, setUseName] = useState(false);
+  const [nameInput, setNameInput] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ items: TemplateItem[] } | null>(null);
   const [result, setResult] = useState<SubmitTemplatesResult | null>(null);
 
@@ -116,16 +119,19 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
   if (isError || !data) return null;
 
   const suffixValue = suffix ?? data.templateSuffix ?? '';
+  const nameValue = (nameInput ?? data.brand).replace(/\s+/g, ' ').trim();
+  const nameError = !useName ? null : !nameValue ? 'Type the business name to use' : /[{}*_~`]/.test(nameValue) ? 'The name must not contain { } * _ ~ or `' : null;
+  const bodyOf = (t: TemplateItem) => (useName ? t.rawBody.split('{{brand}}').join(nameValue || data.brand) : t.neutralBody);
   const customer = data.items.filter((i) => !i.internal);
   const staff = data.items.filter((i) => i.internal);
   // What "Submit missing" would send: required ones by default, everything missing with the checkbox.
   const missing = data.items.filter((i) => i.canSubmit && (includeOptional || i.required));
-  const submitSingle = (t: TemplateItem) => setConfirm({ items: [t] });
-  const submitMissing = () => setConfirm({ items: missing });
+  const submitSingle = (t: TemplateItem) => { if (!nameError) setConfirm({ items: [t] }); };
+  const submitMissing = () => { if (!nameError) setConfirm({ items: missing }); };
   const runSubmit = () => {
     if (!confirm) return;
     // Send exactly the list the user just confirmed (not "whatever is missing now").
-    submit.mutate({ names: confirm.items.map((i) => i.name) }, {
+    submit.mutate({ names: confirm.items.map((i) => i.name), includeBrand: useName, ...(useName ? { brandName: nameValue } : {}) }, {
       onSuccess: (r) => {
         setResult(r);
         setConfirm(null);
@@ -144,8 +150,8 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
           </Badge>
         </CardTitle>
         <p className="text-sm text-muted-foreground">
-          WhatsApp only delivers business messages that use templates approved by Meta. Press <b>Submit to Meta</b> to send the templates below for review — they already carry
-          {' '}your business name <b>{data.brand}</b>. Meta usually answers within minutes to a day; then press <b>Refresh status</b>.
+          WhatsApp only delivers business messages that use templates approved by Meta. Press <b>Submit to Meta</b> to send the templates below for review.
+          {' '}Meta usually answers within minutes to a day; then press <b>Refresh status</b>. Once submitted, the text can only be changed through Meta (an approved template can be edited once a day).
           (You can still create them by hand in <b>Meta WhatsApp Manager → Message templates</b> with exactly the same name and text.)
           Messages whose template is not approved are skipped (never sent from anyone else&apos;s account).
         </p>
@@ -168,10 +174,29 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
           </p>
         )}
 
+        {canManage && data.hasAccount && !data.submitBlockedReason && (
+          <div className="rounded-xl border border-border/50 p-4" data-testid="wording-control">
+            <label className="flex items-center gap-2 text-sm font-semibold">
+              <input type="checkbox" checked={useName} onChange={(e) => setUseName(e.target.checked)} /> Write my business name in the message text
+            </label>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              {useName
+                ? 'The name below is written into every template you submit now ("Thank you for choosing …"). Check the spelling — it cannot be changed here afterwards.'
+                : 'Off: messages say "Thank you for choosing us." — no name that could be wrong. Customers still see your WhatsApp business name above the message.'}
+            </p>
+            {useName && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Input value={nameInput ?? data.brand} maxLength={60} onChange={(e) => setNameInput(e.target.value)} aria-label="Business name in the message text" className="h-10 max-w-sm bg-accent/30 border-border/50" />
+                {nameError && <span className="text-xs text-destructive" role="alert">{nameError}</span>}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-3">
           {canManage && data.hasAccount && !data.submitBlockedReason && (
             <>
-              <Button type="button" size="sm" disabled={submit.isPending || missing.length === 0} onClick={submitMissing}>
+              <Button type="button" size="sm" disabled={submit.isPending || missing.length === 0 || !!nameError} onClick={submitMissing}>
                 {submit.isPending ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Send className="mr-1.5 h-3.5 w-3.5" />}
                 Submit {missing.length} missing to Meta
               </Button>
@@ -219,11 +244,11 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
 
         <div className="space-y-2">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Customer messages</p>
-          {customer.map((t) => <TemplateRow key={t.name} t={t} canManage={canManage} onSubmit={submitSingle} />)}
+          {customer.map((t) => <TemplateRow key={t.name} t={t} bodyText={bodyOf(t)} canManage={canManage} onSubmit={submitSingle} />)}
         </div>
         <div className="space-y-2">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Staff messages (optional)</p>
-          {staff.map((t) => <TemplateRow key={t.name} t={t} canManage={canManage} onSubmit={submitSingle} />)}
+          {staff.map((t) => <TemplateRow key={t.name} t={t} bodyText={bodyOf(t)} canManage={canManage} onSubmit={submitSingle} />)}
         </div>
 
         {result && (
@@ -260,8 +285,12 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
           <DialogHeader>
             <DialogTitle>Submit {confirm?.items.length ?? 0} template{confirm?.items.length === 1 ? '' : 's'} to Meta?</DialogTitle>
             <DialogDescription>
-              They are sent for review under the name <b>{data.brand}</b>. Once submitted the text cannot be edited here; Meta decides within minutes to a day.
+              Once submitted the text cannot be edited here; Meta decides within minutes to a day.
             </DialogDescription>
+            <p className="text-sm" data-testid="confirm-wording">
+              Business name in the text: {useName ? <b>{nameValue}</b> : <b>none</b>}
+              <span className="text-muted-foreground">{useName ? '' : ' (“Thank you for choosing us.”)'}</span>
+            </p>
           </DialogHeader>
           <ul className="max-h-64 space-y-0.5 overflow-auto rounded-lg bg-accent/40 p-3 font-mono text-xs" data-testid="confirm-list">
             {confirm?.items.map((i) => <li key={i.finalName}>{i.finalName}</li>)}

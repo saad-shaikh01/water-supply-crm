@@ -20,7 +20,7 @@ import { evaluateGate, gateMode, isBlocked, isLegacyVendor } from '../../common/
 import { SecretBoxError, openSecret, sealSecret, secretKeyConfigured } from '../../common/crypto/secret-box';
 import { IWhatsAppProvider, WHATSAPP_PROVIDER, WhatsAppCredentials } from './providers/whatsapp-provider.interface';
 import { ConnectWhatsAppAccountDto, EmbeddedSignupDto, UpdateWhatsAppSettingsDto } from './dto/whatsapp-account.dto';
-import { TEMPLATE_CATALOG, renderTemplateBody, templateNameFor } from './templates/template-catalog';
+import { TEMPLATE_CATALOG, renderNeutralBody, renderTemplateBody, templateNameFor } from './templates/template-catalog';
 import { SUBMIT_LANGUAGE, TemplateSubmitError, buildSubmitPayload, headerMediaKind } from './templates/template-submit';
 import { sampleFor } from './templates/template-samples';
 
@@ -769,6 +769,9 @@ export class WhatsAppAccountService implements OnModuleInit {
         internal: !!t.internal,
         header: t.header,
         body: renderTemplateBody(t, brand),
+        /** The catalogue text with a {{brand}} placeholder, and the same text with no business name — the page picks one. */
+        rawBody: t.body,
+        neutralBody: renderNeutralBody(t),
         variables: t.variables,
         sample: t.sample,
         status,
@@ -843,7 +846,7 @@ export class WhatsAppAccountService implements OnModuleInit {
   async submitVendorTemplates(
     vendorId: string,
     actor: AuthUser,
-    opts: { names?: string[]; includeOptional?: boolean } = {},
+    opts: { names?: string[]; includeOptional?: boolean; includeBrand?: boolean; brandName?: string } = {},
     ctx: { isSuperAdmin?: boolean } = {},
   ): Promise<TemplateSubmitResult & { templates: Awaited<ReturnType<WhatsAppAccountService['getTemplates']>> }> {
     const vendor = await this.prisma.vendor.findUnique({
@@ -853,7 +856,10 @@ export class WhatsAppAccountService implements OnModuleInit {
     if (!vendor) throw new NotFoundException('Vendor not found');
     const acct = vendor.whatsappAccount;
     const suffix = vendor.whatsappTemplateSuffix ?? acct?.templateSuffix ?? null;
-    const brand = vendor.branding?.displayName ?? vendor.name;
+    // The business name written into the text: none by default ("Thank you for choosing us."), or the one typed at submit
+    // time, or the Company Profile name. null = no name at all.
+    const profileBrand = vendor.branding?.displayName ?? vendor.name;
+    const brand: string | null = opts.includeBrand === true ? (opts.brandName?.trim() || profileBrand) : null;
 
     const availability = await this.submitAvailability(vendorId, acct, suffix);
     if (availability.blockedReason || !acct) throw new BadRequestException(availability.blockedReason ?? 'Connect a WhatsApp number first.');
@@ -935,7 +941,7 @@ export class WhatsAppAccountService implements OnModuleInit {
             create: { accountId: acct.id, name: finalName, language: SUBMIT_LANGUAGE, category: res.category, status: res.status, rejectedReason: null, syncedAt: new Date() },
             update: { category: res.category, status: res.status, rejectedReason: null, syncedAt: new Date() },
           });
-          await this.audit.log({ vendorId, userId: actor.userId, userName: actor.name, action: 'SUBMIT', entity: 'WhatsAppTemplate', entityId: acct.id, changes: { after: { name: finalName, status: res.status } } });
+          await this.audit.log({ vendorId, userId: actor.userId, userName: actor.name, action: 'SUBMIT', entity: 'WhatsAppTemplate', entityId: acct.id, changes: { after: { name: finalName, status: res.status, businessNameInText: brand } } });
         } else if (res.alreadyExists) {
           result.skipped.push({ name: t.name, finalName, reason: 'Already on WhatsApp' });
         } else if (res.permissionDenied) {

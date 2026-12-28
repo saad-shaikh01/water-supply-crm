@@ -37,7 +37,12 @@ export interface TemplateItem {
   required: boolean;
   internal: boolean;
   header: { type: 'NONE' | 'DOCUMENT' | 'IMAGE' | 'TEXT'; text?: string };
+  /** Text with the Company Profile name filled in (what a vendor on the old, manual flow copies). */
   body: string;
+  /** Catalogue text with a {{brand}} placeholder — the page fills in the name typed at submit time. */
+  rawBody: string;
+  /** Same text with no business name at all ("Thank you for choosing us."). */
+  neutralBody: string;
   variables: string[];
   sample: string[];
   /** APPROVED | PENDING | REJECTED | PAUSED | … | NOT_FOUND (synced, absent on Meta) | UNKNOWN (never synced) */
@@ -74,6 +79,10 @@ export interface SubmitTemplatesPayload {
   names?: string[];
   /** With no names: also the optional / staff templates. */
   includeOptional?: boolean;
+  /** Write a business name into the text. Default (omitted/false): no name at all. */
+  includeBrand?: boolean;
+  /** The name to write (only with includeBrand); omitted = the Company Profile name. */
+  brandName?: string;
 }
 
 export interface SubmitTemplatesResult {

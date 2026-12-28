@@ -348,6 +348,21 @@ export function renderTemplateBody(t: CatalogTemplate, brand: string): string {
   return t.body.split('{{brand}}').join(brand);
 }
 
+/**
+ * The same body with NO business name in it ("Thank you for choosing us."). Used when a vendor submits templates
+ * without a brand name — nothing can then be wrong or out of date, and brands sharing a WABA send identical wording.
+ * Only the phrasings the catalogue actually uses are handled; a new `{{brand}}` sentence that is not covered throws
+ * (and the catalogue spec fails), so a stray placeholder can never reach Meta.
+ */
+export function renderNeutralBody(t: CatalogTemplate): string {
+  const text = t.body
+    .replace(/\n\n\{\{brand\}\}$/, '') //                signature line:        "...\n\n{{brand}}"
+    .replace(/choosing \*?\{\{brand\}\}\*?/g, 'choosing us') // "choosing *{{brand}}*"  -> "choosing us"
+    .replace(/ (?:in|at) \*?\{\{brand\}\}\*?/g, ''); //        "trust in *{{brand}}*." -> "trust."
+  if (text.includes('{{brand}}')) throw new Error(`Template "${t.name}" has a {{brand}} placeholder with no neutral wording`);
+  return text;
+}
+
 /** Name actually sent to Meta: the plain name, or `<name>_<suffix>` for a brand sharing a WABA. */
 export function templateNameFor(base: string, suffix?: string | null): string {
   return suffix ? `${base}_${suffix}` : base;
