@@ -3,7 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import type { AuthUser } from '@water-supply-crm/types';
 import { WhatsAppService } from './whatsapp.service';
 import { WhatsAppAccountService } from './whatsapp-account.service';
-import { ConnectWhatsAppAccountDto, EmbeddedSignupDto, LinkWhatsAppAccountDto, UpdateWhatsAppSettingsDto } from './dto/whatsapp-account.dto';
+import { ConnectWhatsAppAccountDto, EmbeddedSignupDto, LinkWhatsAppAccountDto, SubmitWhatsAppTemplatesDto, UpdateWhatsAppSettingsDto } from './dto/whatsapp-account.dto';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { RequireSuperAdmin } from '../../common/decorators/authz-markers.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -94,6 +94,15 @@ export class WhatsAppController {
   syncTemplates(@CurrentUser() user: AuthUser) {
     return this.accounts.syncVendorTemplates(user.vendorId, user);
   }
+
+  /** Create the missing catalogue templates on the vendor's WhatsApp Business Account (they go into Meta review). */
+  @BlockWhenImpersonating()
+  @Post('account/templates/submit')
+  @RequirePermissions('whatsapp:manage')
+  @Throttle({ short: { ttl: 5000, limit: 1 }, medium: { ttl: 60000, limit: 5 } })
+  submitTemplates(@CurrentUser() user: AuthUser, @Body() dto: SubmitWhatsAppTemplatesDto) {
+    return this.accounts.submitVendorTemplates(user.vendorId, user, dto);
+  }
 }
 
 /** Platform surface: super admin manages any vendor's sender (and sister brands sharing one). */
@@ -147,6 +156,13 @@ export class VendorWhatsAppAdminController {
   @Throttle({ short: { ttl: 2000, limit: 2 }, medium: { ttl: 60000, limit: 10 } })
   syncTemplates(@CurrentUser() user: AuthUser, @Param('vendorId') vendorId: string) {
     return this.accounts.syncVendorTemplates(vendorId, user, { isSuperAdmin: true });
+  }
+
+  @BlockWhenImpersonating()
+  @Post('templates/submit')
+  @Throttle({ short: { ttl: 5000, limit: 1 }, medium: { ttl: 60000, limit: 5 } })
+  submitTemplates(@CurrentUser() user: AuthUser, @Param('vendorId') vendorId: string, @Body() dto: SubmitWhatsAppTemplatesDto) {
+    return this.accounts.submitVendorTemplates(vendorId, user, dto, { isSuperAdmin: true });
   }
 
   /** Share an existing sender with this vendor (same owner, e.g. sister brands). */

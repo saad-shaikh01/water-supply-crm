@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, ServiceUnav
 import { WhatsAppAccountService } from './whatsapp-account.service';
 import { openSecret, sealSecret } from '../../common/crypto/secret-box';
 import { resetGateLogThrottle } from '../../common/tenant-gate/legacy-vendor-gate';
+import { TEMPLATE_CATALOG } from './templates/template-catalog';
 
 const ENV = [
   'WHATSAPP_GUARD_MODE', 'WHATSAPP_ALLOWED_VENDOR_IDS', 'WHATSAPP_TOKEN_KEY', 'WHATSAPP_TOKEN_KEY_VERSION',
@@ -25,7 +26,7 @@ const acctRow = (over: Record<string, unknown> = {}) => {
 describe('WhatsAppAccountService', () => {
   const saved: Record<string, string | undefined> = {};
   let prisma: any;
-  let provider: { fetchPhoneNumberInfo: jest.Mock; isReady: jest.Mock; listTemplates: jest.Mock };
+  let provider: { fetchPhoneNumberInfo: jest.Mock; isReady: jest.Mock; listTemplates: jest.Mock; createTemplate: jest.Mock; uploadTemplateSample: jest.Mock; templateSampleUploadConfigured: jest.Mock };
   let audit: { log: jest.Mock };
   let service: WhatsAppAccountService;
 
@@ -49,6 +50,9 @@ describe('WhatsAppAccountService', () => {
       isReady: jest.fn().mockReturnValue(true),
       fetchPhoneNumberInfo: jest.fn().mockResolvedValue({ ok: true, displayNumber: '+92 300 1111111', verifiedName: 'Lorem', qualityRating: 'GREEN' }),
       listTemplates: jest.fn().mockResolvedValue({ ok: true, templates: [] }),
+      createTemplate: jest.fn(),
+      uploadTemplateSample: jest.fn(),
+      templateSampleUploadConfigured: jest.fn().mockReturnValue(true),
     };
     audit = { log: jest.fn().mockResolvedValue(undefined) };
     service = new WhatsAppAccountService(prisma, provider as never, audit as never, {} as never);
@@ -361,6 +365,246 @@ describe('WhatsAppAccountService', () => {
       prisma.vendor.findUnique.mockResolvedValue({ id: 'v-lorem', name: 'Lorem', whatsappTemplateSuffix: null, whatsappAccount: acctRow({ wabaId: '1000' }) });
       prisma.vendor.count.mockResolvedValue(1);
       await expect(service.connect('v-lorem', dto, actor)).rejects.toBeInstanceOf(ForbiddenException);
+    });
+  });
+
+  describe('submit templates to Meta', () => {
+    const vendorRow = (over: Record<string, unknown> = {}, acct: Record<string, unknown> | null = acctRow({ wabaId: '1000' })) => ({
+      id: 'v-lorem', name: 'Lorem Water', whatsappTemplateSuffix: 'lorem', branding: { displayName: 'LOREM WATER' }, whatsappAccount: acct, ...over,
+    });
+    const created = (id = '1') => ({ ok: true, id, status: 'PENDING', category: 'UTILITY' });
+    let existing: Array<{ name: string; status: string }>;
+
+    beforeEach(() => {
+      existing = [];
+      prisma.whatsAppTemplate.findMany = jest.fn(async () => existing);
+      prisma.vendor.findUnique.mockResolvedValue(vendorRow());
+      provider.createTemplate.mockResolvedValue(created());
+      provider.uploadTemplateSample.mockResolvedValue({ ok: true, handle: '4::h' });
+      jest.spyOn(service as any, 'pauseBetweenSubmits').mockResolvedValue(undefined);
+    });
+
+    const required = TEMPLATE_CATALOG.filter((t) => t.required);
+
+    it('submits every REQUIRED template under THIS vendor’s suffix and brand, one create call each', async () => {
+      const res = await service.submitVendorTemplates('v-lorem', actor);
+      expect(res.submitted).toHaveLength(required.length);
+      expect(res.failed).toEqual([]);
+      expect(provider.createTemplate).toHaveBeenCalledTimes(required.length);
+      const [creds, waba, payload] = provider.createTemplate.mock.calls[0];
+      expect(creds).toEqual({ accessToken: 'EAAB-stored-token', phoneNumberId: '2000000000002' });
+      expect(waba).toBe('1000');
+      expect(payload.name).toMatch(/_lorem$/);
+      expect(payload.category).toBe('UTILITY');
+      expect(JSON.stringify(provider.createTemplate.mock.calls)).toContain('LOREM WATER');
+      expect(JSON.stringify(provider.createTemplate.mock.calls)).not.toMatch(/Blue Ice|Dasani/);
+      expect(audit.log).toHaveBeenCalledTimes(required.length);
+      expect(audit.log.mock.calls[0][0]).toMatchObject({ action: 'SUBMIT', entity: 'WhatsAppTemplate' });
+      expect(JSON.stringify(audit.log.mock.calls)).not.toContain('EAAB');
+    });
+
+    it('records each created template as PENDING right away (before the next sync)', async () => {
+      await service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'] });
+      expect(prisma.whatsAppTemplate.upsert).toHaveBeenCalledWith(expect.objectContaining({
+        where: { accountId_name_language: { accountId: 'acc-1', name: 'balance_reminder_lorem', language: 'en' } },
+        create: expect.objectContaining({ status: 'PENDING', category: 'UTILITY' }),
+      }));
+    });
+
+    it('never submits what already exists on Meta (any status) — nothing is created, nothing is overwritten', async () => {
+      existing = [{ name: 'balance_reminder_lorem', status: 'APPROVED' }, { name: 'order_approved_lorem', status: 'REJECTED' }, { name: 'ticket_replied_lorem', status: 'PENDING' }];
+      const res = await service.submitVendorTemplates('v-lorem', actor);
+      expect(res.skipped.map((s) => s.name)).toEqual(expect.arrayContaining(['balance_reminder', 'order_approved', 'ticket_replied']));
+      const sent = provider.createTemplate.mock.calls.map((c) => c[2].name);
+      expect(sent).not.toContain('balance_reminder_lorem');
+      expect(sent).not.toContain('order_approved_lorem');
+      expect(res.submitted).toHaveLength(required.length - 3);
+    });
+
+    it('Blue Ice (plain names, all approved) submits nothing at all', async () => {
+      prisma.vendor.findUnique.mockResolvedValue(vendorRow({ whatsappTemplateSuffix: null, branding: { displayName: 'Blue Ice' } }));
+      existing = TEMPLATE_CATALOG.map((t) => ({ name: t.name, status: 'APPROVED' }));
+      const res = await service.submitVendorTemplates('v-lorem', actor);
+      expect(res.submitted).toEqual([]);
+      expect(provider.createTemplate).not.toHaveBeenCalled();
+      expect(provider.uploadTemplateSample).not.toHaveBeenCalled();
+    });
+
+    it('optional/internal templates only with includeOptional, or when named explicitly', async () => {
+      const all = await service.submitVendorTemplates('v-lorem', actor, { includeOptional: true });
+      expect(all.submitted).toHaveLength(TEMPLATE_CATALOG.length);
+      provider.createTemplate.mockClear();
+      const one = await service.submitVendorTemplates('v-lorem', actor, { names: ['salary_slip'] });
+      expect(one.submitted.map((s) => s.name)).toEqual(['salary_slip']);
+      expect(provider.createTemplate).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects an unknown template name before touching Meta', async () => {
+      await expect(service.submitVendorTemplates('v-lorem', actor, { names: ['nope'] })).rejects.toThrow(/Unknown template/);
+      expect(provider.createTemplate).not.toHaveBeenCalled();
+    });
+
+    it('uploads one sample per header kind (not per template) and passes its handle to Meta', async () => {
+      await service.submitVendorTemplates('v-lorem', actor, { includeOptional: true });
+      expect(provider.uploadTemplateSample).toHaveBeenCalledTimes(2); // one PDF + one image
+      const docCall = provider.createTemplate.mock.calls.find((c) => c[2].name === 'monthly_statement_lorem')!;
+      expect(docCall[2].components[0]).toEqual({ type: 'HEADER', format: 'DOCUMENT', example: { header_handle: ['4::h'] } });
+    });
+
+    it('a template whose sample upload fails is reported failed; others still go', async () => {
+      provider.uploadTemplateSample.mockResolvedValue({ ok: false, status: 400, code: 100, message: 'bad app', notConfigured: false });
+      const res = await service.submitVendorTemplates('v-lorem', actor);
+      expect(res.failed.length).toBeGreaterThan(0);
+      expect(res.failed[0].message).toMatch(/Sample file upload failed \(code 100\)/);
+      expect(res.submitted.length).toBeGreaterThan(0);
+      expect(res.submitted.length + res.failed.length).toBe(required.length);
+    });
+
+    it('without META_APP_ID document templates fail clearly, text-only ones still submit', async () => {
+      provider.templateSampleUploadConfigured.mockReturnValue(false);
+      const res = await service.submitVendorTemplates('v-lorem', actor);
+      expect(res.failed.every((f) => /META_APP_ID/.test(f.message))).toBe(true);
+      expect(res.submitted.length).toBeGreaterThan(0);
+      expect(provider.uploadTemplateSample).not.toHaveBeenCalled();
+    });
+
+    it('"already exists" from Meta is a skip, not an error', async () => {
+      provider.createTemplate.mockResolvedValue({ ok: false, status: 400, code: 100, subcode: 2388024, message: 'already exists', alreadyExists: true, permissionDenied: false });
+      const res = await service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'] });
+      expect(res.skipped).toEqual([{ name: 'balance_reminder', finalName: 'balance_reminder_lorem', reason: 'Already on WhatsApp' }]);
+      expect(res.failed).toEqual([]);
+    });
+
+    it('a token that cannot manage templates stops the whole run after the first call', async () => {
+      provider.createTemplate.mockResolvedValue({ ok: false, status: 403, code: 200, subcode: null, message: '(#200) permission', alreadyExists: false, permissionDenied: true });
+      const res = await service.submitVendorTemplates('v-lorem', actor);
+      expect(provider.createTemplate).toHaveBeenCalledTimes(1);
+      expect(res.aborted).toMatch(/whatsapp_business_management/);
+      expect(res.submitted).toEqual([]);
+      expect(res.failed).toHaveLength(1);
+      expect(res.skipped.length).toBe(required.length - 1); // reported, not silently dropped
+    });
+
+    it('one template failing does not stop the rest', async () => {
+      provider.createTemplate.mockResolvedValueOnce({ ok: false, status: 400, code: 100, subcode: 1, message: 'Invalid parameter', alreadyExists: false, permissionDenied: false });
+      const res = await service.submitVendorTemplates('v-lorem', actor);
+      expect(res.failed).toHaveLength(1);
+      expect(res.submitted).toHaveLength(required.length - 1);
+      expect(res.aborted).toBeNull();
+    });
+
+    it('waits a randomised gap between Meta calls (not before the first)', async () => {
+      const pause = jest.spyOn(service as any, 'pauseBetweenSubmits').mockResolvedValue(undefined);
+      await service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder', 'balance_clear', 'order_approved'] });
+      expect(pause).toHaveBeenCalledTimes(2);
+    });
+
+    it('syncs BEFORE (to see what exists) and AFTER (to reconcile) — and not at all when nothing was attempted', async () => {
+      await service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'] });
+      expect(provider.listTemplates).toHaveBeenCalledTimes(2);
+      provider.listTemplates.mockClear();
+      existing = [{ name: 'balance_reminder_lorem', status: 'APPROVED' }];
+      await service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'] });
+      expect(provider.listTemplates).toHaveBeenCalledTimes(1);
+    });
+
+    it('a second run on the same number while one is in flight is refused (no double submit)', async () => {
+      let release!: () => void;
+      provider.createTemplate.mockImplementation(() => new Promise((r) => { release = () => r(created()); }));
+      const first = service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'] });
+      await new Promise((r) => setImmediate(r));
+      await expect(service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'] })).rejects.toBeInstanceOf(ConflictException);
+      release();
+      await first;
+      provider.createTemplate.mockResolvedValue(created());
+      await expect(service.submitVendorTemplates('v-lorem', actor, { names: ['balance_clear'] })).resolves.toBeDefined(); // lock released
+    });
+
+    it('the lock is released even when the run blows up', async () => {
+      provider.listTemplates.mockResolvedValueOnce({ ok: false, status: 500, code: 1, message: 'down' });
+      await expect(service.submitVendorTemplates('v-lorem', actor)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.submitVendorTemplates('v-lorem', actor, { names: ['balance_clear'] })).resolves.toBeDefined();
+    });
+
+    describe('guards', () => {
+      it('no account / no WABA id / inactive number are refused with a reason', async () => {
+        prisma.vendor.findUnique.mockResolvedValue(vendorRow({}, null));
+        await expect(service.submitVendorTemplates('v-lorem', actor)).rejects.toThrow(/Connect a WhatsApp number/);
+        prisma.vendor.findUnique.mockResolvedValue(vendorRow({}, acctRow({ wabaId: null })));
+        await expect(service.submitVendorTemplates('v-lorem', actor)).rejects.toThrow(/WABA ID/);
+        prisma.vendor.findUnique.mockResolvedValue(vendorRow({}, acctRow({ wabaId: '1000', status: 'TOKEN_INVALID' })));
+        await expect(service.submitVendorTemplates('v-lorem', actor)).rejects.toThrow(/not active/);
+        expect(provider.createTemplate).not.toHaveBeenCalled();
+      });
+
+      it('on a shared WABA a brand using names another brand already owns is refused (would collide)', async () => {
+        prisma.vendor.findUnique.mockResolvedValue(vendorRow({ whatsappTemplateSuffix: null }));
+        prisma.vendor.findMany.mockResolvedValue([{ whatsappTemplateSuffix: null, whatsappAccount: { templateSuffix: null } }]); // Blue Ice holds the plain names
+        await expect(service.submitVendorTemplates('v-lorem', actor)).rejects.toThrow(/already uses the plain template names/);
+        expect(provider.createTemplate).not.toHaveBeenCalled();
+      });
+
+      it('the plain-name owner on a shared WABA is NOT blocked (its names are unique by construction)', async () => {
+        prisma.vendor.findUnique.mockResolvedValue(vendorRow({ whatsappTemplateSuffix: null }));
+        prisma.vendor.findMany.mockResolvedValue([{ whatsappTemplateSuffix: 'lorem', whatsappAccount: { templateSuffix: null } }]);
+        prisma.vendor.count.mockResolvedValue(1);
+        const res = await service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'] });
+        expect(res.submitted[0].finalName).toBe('balance_reminder');
+      });
+
+      it('two brands on one WABA with different suffixes get different template names', async () => {
+        await service.submitVendorTemplates('v-lorem', actor, { names: ['balance_reminder'] });
+        prisma.vendor.findUnique.mockResolvedValue(vendorRow({ id: 'v-dear', whatsappTemplateSuffix: 'dear', branding: { displayName: 'DEAR' } }));
+        await service.submitVendorTemplates('v-dear', actor, { names: ['balance_reminder'] });
+        const names = provider.createTemplate.mock.calls.map((c) => c[2].name);
+        expect(names).toEqual(['balance_reminder_lorem', 'balance_reminder_dear']);
+        expect(provider.createTemplate.mock.calls[1][2].components.at(-1).text).toContain('DEAR');
+        expect(provider.createTemplate.mock.calls[1][2].components.at(-1).text).not.toContain('LOREM');
+      });
+    });
+
+    describe('catalogue view (what the page shows)', () => {
+      const acctView = (over: Record<string, unknown> = {}) => ({
+        id: 'acc-1', wabaId: '1000', status: 'READY', templateSuffix: null, templatesSyncedAt: new Date(),
+        templates: [{ name: 'balance_reminder_lorem', status: 'APPROVED', rejectedReason: null }, { name: 'order_approved_lorem', status: 'REJECTED', rejectedReason: 'INVALID_FORMAT' }],
+        ...over,
+      });
+
+      it('missing templates can be submitted; ones already on Meta say so', async () => {
+        prisma.vendor.findUnique.mockResolvedValue({ name: 'Lorem', whatsappTemplateSuffix: 'lorem', branding: null, whatsappAccount: acctView() });
+        const view = await service.getTemplates('v-lorem');
+        expect(view.submitBlockedReason).toBeNull();
+        expect(view.items.find((i) => i.name === 'balance_clear')).toMatchObject({ canSubmit: true, submitBlockedReason: null });
+        expect(view.items.find((i) => i.name === 'balance_reminder')).toMatchObject({ canSubmit: false, submitBlockedReason: 'Already on WhatsApp (approved)' });
+        expect(view.items.find((i) => i.name === 'order_approved')).toMatchObject({ canSubmit: false });
+      });
+
+      it('reports sharing as a COUNT only (never other brands’ names) and blocks a colliding brand', async () => {
+        prisma.vendor.findUnique.mockResolvedValue({ name: 'Lorem', whatsappTemplateSuffix: null, branding: null, whatsappAccount: acctView() });
+        prisma.vendor.count.mockResolvedValue(2);
+        prisma.vendor.findMany.mockResolvedValue([{ whatsappTemplateSuffix: null, whatsappAccount: { templateSuffix: null } }]);
+        const view = await service.getTemplates('v-lorem');
+        expect(view).toMatchObject({ sharedSender: true, sharedWithCount: 2 });
+        expect(view.submitBlockedReason).toMatch(/plain template names/);
+        expect(view.items.every((i) => !i.canSubmit)).toBe(true);
+      });
+
+      it('document/image templates are not submittable when the server cannot upload samples; text ones are', async () => {
+        provider.templateSampleUploadConfigured.mockReturnValue(false);
+        prisma.vendor.findUnique.mockResolvedValue({ name: 'Lorem', whatsappTemplateSuffix: 'lorem', branding: null, whatsappAccount: acctView({ templates: [] }) });
+        const view = await service.getTemplates('v-lorem');
+        expect(view.sampleUploadAvailable).toBe(false);
+        expect(view.items.find((i) => i.name === 'monthly_statement')).toMatchObject({ canSubmit: false });
+        expect(view.items.find((i) => i.name === 'monthly_statement')!.submitBlockedReason).toMatch(/META_APP_ID/);
+        expect(view.items.find((i) => i.name === 'balance_clear')).toMatchObject({ canSubmit: true });
+      });
+
+      it('no account: nothing is submittable and the reason says to connect first', async () => {
+        prisma.vendor.findUnique.mockResolvedValue({ name: 'Lorem', whatsappTemplateSuffix: null, branding: null, whatsappAccount: null });
+        const view = await service.getTemplates('v-lorem');
+        expect(view.submitBlockedReason).toMatch(/Connect a WhatsApp number/);
+        expect(view.items.every((i) => !i.canSubmit)).toBe(true);
+      });
     });
   });
 

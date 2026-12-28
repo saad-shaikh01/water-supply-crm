@@ -14,13 +14,15 @@ import { Queue } from 'bullmq';
 import { PrismaService } from '@water-supply-crm/database';
 import { JOB_NAMES, QUEUE_NAMES } from '@water-supply-crm/queue';
 import type { AuthUser } from '@water-supply-crm/types';
-import type { WhatsAppAccount, WhatsAppAccountStatus, WhatsAppConnectionMethod } from '@prisma/client';
+import type { Prisma, WhatsAppAccount, WhatsAppAccountStatus, WhatsAppConnectionMethod } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { evaluateGate, gateMode, isBlocked, isLegacyVendor } from '../../common/tenant-gate/legacy-vendor-gate';
 import { SecretBoxError, openSecret, sealSecret, secretKeyConfigured } from '../../common/crypto/secret-box';
 import { IWhatsAppProvider, WHATSAPP_PROVIDER, WhatsAppCredentials } from './providers/whatsapp-provider.interface';
 import { ConnectWhatsAppAccountDto, EmbeddedSignupDto, UpdateWhatsAppSettingsDto } from './dto/whatsapp-account.dto';
 import { TEMPLATE_CATALOG, renderTemplateBody, templateNameFor } from './templates/template-catalog';
+import { SUBMIT_LANGUAGE, TemplateSubmitError, buildSubmitPayload, headerMediaKind } from './templates/template-submit';
+import { sampleFor } from './templates/template-samples';
 
 /** How a send leaves the building. */
 export interface WhatsAppRoute {
@@ -95,6 +97,18 @@ export type EmbeddedSignupResult = WhatsAppAccountView & {
   warning?: string;
 };
 
+/** Outcome of "Submit to Meta" for one batch — every requested template lands in exactly one list. */
+export interface TemplateSubmitResult {
+  submitted: Array<{ name: string; finalName: string; status: string }>;
+  skipped: Array<{ name: string; finalName: string; reason: string }>;
+  failed: Array<{ name: string; finalName: string; message: string }>;
+  /** Set when the run stopped early (token cannot manage templates) — the rest were NOT attempted. */
+  aborted: string | null;
+}
+
+/** Statuses that mean "Meta already has this template" — never submit it again. */
+const ON_META_STATUSES = new Set(['APPROVED', 'PENDING', 'REJECTED', 'PAUSED', 'DISABLED', 'IN_APPEAL', 'PENDING_DELETION', 'LIMIT_EXCEEDED', 'FLAGGED']);
+
 const READY_CACHE_TTL_MS = 60_000;
 const HEALTH_CRON = '10 3 * * *';
 const HEALTH_TZ = 'Asia/Karachi';
@@ -106,6 +120,8 @@ export class WhatsAppAccountService implements OnModuleInit {
   private readonly readyCache = new Map<string, { at: number; found: VendorLookup | null }>();
   private readonly templateCache = new Map<string, { at: number; byName: Map<string, string> | null }>();
   private lastDecryptWarn = 0;
+  /** Accounts with a template submission in flight (one run per WABA at a time; Meta's own unique-name rule is the hard guard). */
+  private readonly submitting = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -726,7 +742,7 @@ export class WhatsAppAccountService implements OnModuleInit {
   async getTemplates(vendorId: string, opts: { isSuperAdmin?: boolean } = {}) {
     const vendor = await this.prisma.vendor.findUnique({
       where: { id: vendorId },
-      select: { name: true, whatsappTemplateSuffix: true, branding: { select: { displayName: true } }, whatsappAccount: { select: { id: true, wabaId: true, templateSuffix: true, templatesSyncedAt: true, templates: true } } },
+      select: { name: true, whatsappTemplateSuffix: true, branding: { select: { displayName: true } }, whatsappAccount: { select: { id: true, wabaId: true, status: true, templateSuffix: true, templatesSyncedAt: true, templates: true } } },
     });
     if (!vendor) throw new NotFoundException('Vendor not found');
     const acct = vendor.whatsappAccount;
@@ -734,11 +750,16 @@ export class WhatsAppAccountService implements OnModuleInit {
     const byName = new Map((acct?.templates ?? []).map((t) => [t.name, t]));
     const synced = !!acct?.templatesSyncedAt;
     const suffix = vendor.whatsappTemplateSuffix ?? acct?.templateSuffix ?? null;
+    const submit = await this.submitAvailability(vendorId, acct, suffix);
+    const sampleUploadAvailable = this.provider.templateSampleUploadConfigured();
 
     const items = TEMPLATE_CATALOG.map((t) => {
       const finalName = templateNameFor(t.name, suffix);
       const found = byName.get(finalName);
       const status = !acct || !synced ? 'UNKNOWN' : (found?.status ?? 'NOT_FOUND');
+      const submitBlockedReason =
+        submit.blockedReason ?? (ON_META_STATUSES.has(status) ? `Already on WhatsApp (${status.toLowerCase()})` : null);
+      const needsSample = headerMediaKind(t) !== null && !sampleUploadAvailable;
       return {
         name: t.name,
         finalName,
@@ -752,6 +773,8 @@ export class WhatsAppAccountService implements OnModuleInit {
         sample: t.sample,
         status,
         rejectedReason: found?.rejectedReason ?? null,
+        canSubmit: !submitBlockedReason && !needsSample,
+        submitBlockedReason: submitBlockedReason ?? (needsSample ? 'This server cannot upload the sample file Meta needs for this template (META_APP_ID is not configured)' : null),
       };
     });
     return {
@@ -761,6 +784,12 @@ export class WhatsAppAccountService implements OnModuleInit {
       hasAccount: !!acct,
       syncedAt: acct?.templatesSyncedAt ?? null,
       canSync: !!acct?.wabaId,
+      /** Other brands that use the same WhatsApp Business Account (names are never exposed to a vendor). */
+      sharedWithCount: submit.sharedWithCount,
+      sharedSender: submit.sharedWithCount > 0,
+      /** Why "Submit to Meta" is unavailable for the whole account (null = available). */
+      submitBlockedReason: submit.blockedReason,
+      sampleUploadAvailable,
       approvedRequired: items.filter((i) => i.required && i.status === 'APPROVED').length,
       totalRequired: items.filter((i) => i.required).length,
       items,
@@ -778,6 +807,165 @@ export class WhatsAppAccountService implements OnModuleInit {
     await this.syncAccountTemplates(acct, true);
     await this.audit.log({ vendorId, userId: actor.userId, userName: actor.name, action: 'SYNC', entity: 'WhatsAppTemplate', entityId: acct.id });
     return this.getTemplates(vendorId, opts);
+  }
+
+  /**
+   * Can this vendor submit templates to Meta right now? Account-level reasons only (per-template status is added by
+   * the caller). Also counts the OTHER brands on the same WhatsApp Business Account — template names are per WABA,
+   * so brands on different numbers of one WABA collide exactly like brands on one number.
+   */
+  private async submitAvailability(
+    vendorId: string,
+    acct: Pick<WhatsAppAccount, 'id' | 'wabaId' | 'status'> | null | undefined,
+    suffix: string | null,
+  ): Promise<{ blockedReason: string | null; sharedWithCount: number }> {
+    if (!acct) return { blockedReason: 'Connect a WhatsApp number first.', sharedWithCount: 0 };
+    const sharing: Prisma.VendorWhereInput[] = [{ whatsappAccountId: acct.id }];
+    if (acct.wabaId) sharing.push({ whatsappAccount: { wabaId: acct.wabaId } });
+    const sharedWithCount = await this.prisma.vendor.count({ where: { id: { not: vendorId }, OR: sharing } });
+    if (!acct.wabaId) return { blockedReason: 'The WhatsApp Business Account ID is missing — re-enter your credentials including the WABA ID.', sharedWithCount };
+    if (acct.status !== 'READY') return { blockedReason: 'Your WhatsApp number is not active — fix the connection (re-connect or verify) before submitting templates.', sharedWithCount };
+    // Brands on one WABA must not use the same template names. Same rule as when the suffix is set.
+    const clash = await this.suffixClash(acct.wabaId, suffix, vendorId);
+    return { blockedReason: clash, sharedWithCount };
+  }
+
+  /** Randomised 1–3 s gap between Meta calls (never a fixed interval). Overridable in tests. */
+  protected async pauseBetweenSubmits(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 1000 + Math.floor(Math.random() * 2000)));
+  }
+
+  /**
+   * Submit missing catalogue templates to Meta for review, named and worded for THIS vendor (its suffix, its brand).
+   * Only ever creates templates that do not exist on the WABA yet — an existing one (any status) is skipped, so a
+   * brand already approved (Blue Ice) is never touched and a double click / two brands cannot create duplicates.
+   */
+  async submitVendorTemplates(
+    vendorId: string,
+    actor: AuthUser,
+    opts: { names?: string[]; includeOptional?: boolean } = {},
+    ctx: { isSuperAdmin?: boolean } = {},
+  ): Promise<TemplateSubmitResult & { templates: Awaited<ReturnType<WhatsAppAccountService['getTemplates']>> }> {
+    const vendor = await this.prisma.vendor.findUnique({
+      where: { id: vendorId },
+      select: { name: true, whatsappTemplateSuffix: true, branding: { select: { displayName: true } }, whatsappAccount: true },
+    });
+    if (!vendor) throw new NotFoundException('Vendor not found');
+    const acct = vendor.whatsappAccount;
+    const suffix = vendor.whatsappTemplateSuffix ?? acct?.templateSuffix ?? null;
+    const brand = vendor.branding?.displayName ?? vendor.name;
+
+    const availability = await this.submitAvailability(vendorId, acct, suffix);
+    if (availability.blockedReason || !acct) throw new BadRequestException(availability.blockedReason ?? 'Connect a WhatsApp number first.');
+    if (!acct.tokenCipher || !acct.tokenIv || !acct.tokenTag) throw new BadRequestException('No access token is stored for this WhatsApp number — re-enter your credentials.');
+
+    let requested: Set<string> | null = null;
+    if (opts.names?.length) {
+      const known = new Set<string>(TEMPLATE_CATALOG.map((t) => t.name));
+      const unknown = opts.names.filter((n) => !known.has(n));
+      if (unknown.length) throw new BadRequestException(`Unknown template: ${unknown.join(', ')}`);
+      requested = new Set(opts.names);
+    }
+
+    if (this.submitting.has(acct.id)) throw new ConflictException('A template submission is already running for this WhatsApp number — wait a minute and check the statuses.');
+    this.submitting.add(acct.id);
+    const result: TemplateSubmitResult = { submitted: [], skipped: [], failed: [], aborted: null };
+    try {
+      let token: string;
+      try {
+        token = openSecret({ cipher: acct.tokenCipher, iv: acct.tokenIv, tag: acct.tokenTag, keyVersion: acct.keyVersion });
+      } catch {
+        throw new BadRequestException('Stored access token could not be read — re-enter your credentials.');
+      }
+      const creds: WhatsAppCredentials = { accessToken: token, phoneNumberId: acct.phoneNumberId ?? '' };
+
+      // Look at Meta right now: never submit what already exists there.
+      await this.syncAccountTemplates(acct, true);
+      const existing = new Map(
+        (await this.prisma.whatsAppTemplate.findMany({ where: { accountId: acct.id, language: SUBMIT_LANGUAGE } })).map((t) => [t.name, t.status]),
+      );
+
+      const todo = TEMPLATE_CATALOG.filter((t) => (requested ? requested.has(t.name) : t.required || !!opts.includeOptional));
+      const handles = new Map<'DOCUMENT' | 'IMAGE', { handle?: string; error?: string }>();
+      let attempted = 0;
+
+      for (const t of todo) {
+        const finalName = templateNameFor(t.name, suffix);
+        const onMeta = existing.get(finalName);
+        if (onMeta) {
+          result.skipped.push({ name: t.name, finalName, reason: `Already on WhatsApp (${onMeta.toLowerCase()})` });
+          continue;
+        }
+        if (result.aborted) {
+          result.skipped.push({ name: t.name, finalName, reason: 'Not attempted — the run was stopped' });
+          continue;
+        }
+
+        let headerHandle: string | undefined;
+        const kind = headerMediaKind(t);
+        if (kind) {
+          let entry = handles.get(kind);
+          if (!entry) {
+            entry = await this.uploadSample(creds, kind);
+            handles.set(kind, entry);
+          }
+          if (!entry.handle) {
+            result.failed.push({ name: t.name, finalName, message: entry.error ?? 'Sample file upload failed' });
+            continue;
+          }
+          headerHandle = entry.handle;
+        }
+
+        let payload;
+        try {
+          payload = buildSubmitPayload(t, brand, finalName, headerHandle);
+        } catch (err) {
+          if (!(err instanceof TemplateSubmitError)) throw err;
+          result.failed.push({ name: t.name, finalName, message: err.message });
+          continue;
+        }
+
+        if (attempted > 0) await this.pauseBetweenSubmits();
+        attempted++;
+        const res = await this.provider.createTemplate(creds, acct.wabaId as string, payload as unknown as Record<string, unknown>);
+        if (res.ok === true) {
+          result.submitted.push({ name: t.name, finalName, status: res.status });
+          await this.prisma.whatsAppTemplate.upsert({
+            where: { accountId_name_language: { accountId: acct.id, name: finalName, language: SUBMIT_LANGUAGE } },
+            create: { accountId: acct.id, name: finalName, language: SUBMIT_LANGUAGE, category: res.category, status: res.status, rejectedReason: null, syncedAt: new Date() },
+            update: { category: res.category, status: res.status, rejectedReason: null, syncedAt: new Date() },
+          });
+          await this.audit.log({ vendorId, userId: actor.userId, userName: actor.name, action: 'SUBMIT', entity: 'WhatsAppTemplate', entityId: acct.id, changes: { after: { name: finalName, status: res.status } } });
+        } else if (res.alreadyExists) {
+          result.skipped.push({ name: t.name, finalName, reason: 'Already on WhatsApp' });
+        } else if (res.permissionDenied) {
+          result.failed.push({ name: t.name, finalName, message: res.message });
+          result.aborted = 'Your WhatsApp access token is not allowed to create templates. Re-connect the number and grant the "whatsapp_business_management" permission, then try again.';
+        } else if (res.code === 190) {
+          result.failed.push({ name: t.name, finalName, message: res.message });
+          result.aborted = 'Your WhatsApp access token is no longer valid. Re-connect the number and try again.';
+        } else {
+          // status 0 = timeout / dropped connection: Meta may or may not have created it — the final sync below tells.
+          result.failed.push({ name: t.name, finalName, message: res.status === 0 ? `${res.message} — check the status after syncing` : res.message });
+        }
+      }
+
+      // Reconcile with Meta (covers ambiguous timeouts) — a failure here must not hide what was submitted.
+      if (attempted > 0) await this.syncAccountTemplates(acct, false);
+    } finally {
+      this.submitting.delete(acct.id);
+    }
+    this.templateCache.delete(acct.id);
+    return { ...result, templates: await this.getTemplates(vendorId, ctx) };
+  }
+
+  private async uploadSample(creds: WhatsAppCredentials, kind: 'DOCUMENT' | 'IMAGE'): Promise<{ handle?: string; error?: string }> {
+    if (!this.provider.templateSampleUploadConfigured()) {
+      return { error: 'This server cannot upload the sample file Meta needs for this template (META_APP_ID is not configured).' };
+    }
+    const file = await sampleFor(kind);
+    const up = await this.provider.uploadTemplateSample(creds, file);
+    return up.ok === true ? { handle: up.handle } : { error: `Sample file upload failed${up.code ? ` (code ${up.code})` : ''}: ${up.message}` };
   }
 
   private async syncAccountTemplates(a: WhatsAppAccount, throwOnError = false): Promise<void> {
@@ -842,20 +1030,23 @@ export class WhatsAppAccountService implements OnModuleInit {
    * plain names (no suffix) and every other suffix must be unique. `suffix` is the suffix `selfVendorId` WILL use.
    */
   private async assertSuffixFree(wabaId: string | null, suffix: string | null, selfVendorId: string) {
-    if (!wabaId) return;
+    const message = await this.suffixClash(wabaId, suffix, selfVendorId);
+    if (message) throw new ConflictException(message);
+  }
+
+  /** The message `assertSuffixFree` would throw, or null when `suffix` is free on this WABA. */
+  private async suffixClash(wabaId: string | null, suffix: string | null, selfVendorId: string): Promise<string | null> {
+    if (!wabaId) return null;
     const others = await this.prisma.vendor.findMany({
       where: { id: { not: selfVendorId }, whatsappAccount: { wabaId } },
       select: { whatsappTemplateSuffix: true, whatsappAccount: { select: { templateSuffix: true } } },
     });
     const wanted = suffix ?? null;
     const clash = others.some((o) => (o.whatsappTemplateSuffix ?? o.whatsappAccount?.templateSuffix ?? null) === wanted);
-    if (clash) {
-      throw new ConflictException(
-        wanted
-          ? `Another brand on this WhatsApp Business Account already uses the template suffix "${wanted}". Choose a different suffix.`
-          : `Another brand on this WhatsApp Business Account already uses the plain template names — give this brand its own template suffix (e.g. its short name).`,
-      );
-    }
+    if (!clash) return null;
+    return wanted
+      ? `Another brand on this WhatsApp Business Account already uses the template suffix "${wanted}". Choose a different suffix.`
+      : `Another brand on this WhatsApp Business Account already uses the plain template names — give this brand its own template suffix (e.g. its short name).`;
   }
 
   /**

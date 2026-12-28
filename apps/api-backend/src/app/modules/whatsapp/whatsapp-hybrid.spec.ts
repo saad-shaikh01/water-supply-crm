@@ -97,6 +97,7 @@ describe('WhatsApp hybrid multi-tenant', () => {
       sendTemplateDetailed: jest.fn().mockResolvedValue({ ok: true, messageId: 'wamid.1' }),
       fetchPhoneNumberInfo: jest.fn().mockResolvedValue({ ok: true, displayNumber: '+92 321 0000000', verifiedName: 'New Co', qualityRating: 'GREEN' }),
       listTemplates: jest.fn().mockResolvedValue({ ok: true, templates: [] }),
+      templateSampleUploadConfigured: jest.fn().mockReturnValue(true),
       embeddedSignupConfigured: jest.fn().mockReturnValue(true),
       exchangeCode: jest.fn().mockResolvedValue({ ok: true, accessToken: TOKEN }),
       subscribeApp: jest.fn().mockResolvedValue({ ok: true }),

@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
 
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 const trimOrUndefined = ({ value }: { value: unknown }) => {
@@ -53,6 +53,22 @@ export class UpdateWhatsAppSettingsDto {
   @Transform(({ value }) => (typeof value === 'string' ? (value.trim().toLowerCase() || null) : value))
   @Matches(suffixPattern, { message: 'templateSuffix must be 2-20 lowercase letters or digits' })
   templateSuffix?: string | null;
+}
+
+/** "Submit to Meta": which catalogue templates to create on the vendor's WhatsApp Business Account. */
+export class SubmitWhatsAppTemplatesDto {
+  /** Catalogue base names (e.g. `delivery_receipt`). Omit = every REQUIRED template that is missing. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(40)
+  @IsString({ each: true })
+  @Matches(/^[a-z0-9_]{1,64}$/, { each: true, message: 'names must be template base names (lowercase letters, digits, underscores)' })
+  names?: string[];
+
+  /** With no `names`: also submit the optional / internal templates, not only the required ones. */
+  @IsOptional()
+  @IsBoolean()
+  includeOptional?: boolean;
 }
 
 export class LinkWhatsAppAccountDto {

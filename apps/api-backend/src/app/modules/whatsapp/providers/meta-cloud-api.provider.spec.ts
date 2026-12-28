@@ -124,6 +124,76 @@ describe('MetaCloudApiProvider', () => {
       fetchMock.mockResolvedValueOnce(jsonResponse(400, { error: { code: 100, message: 'Unsupported get request' } }));
       expect(await provider.listTemplates(VENDOR, '1000')).toEqual({ ok: false, status: 400, code: 100, message: 'Unsupported get request' });
     });
+
+    describe('template submission', () => {
+      const PAYLOAD = { name: 'balance_reminder_lorem', language: 'en', category: 'UTILITY', components: [] };
+
+      it('createTemplate posts the payload to the WABA with the vendor token and returns Meta id + status', async () => {
+        fetchMock.mockResolvedValueOnce(jsonResponse(200, { id: '555', status: 'PENDING', category: 'UTILITY' }));
+        const res = await provider.createTemplate(VENDOR, '1000', PAYLOAD);
+        expect(res).toEqual({ ok: true, id: '555', status: 'PENDING', category: 'UTILITY' });
+        const [url, init] = fetchMock.mock.calls[0];
+        expect(url).toBe('https://graph.facebook.com/v21.0/1000/message_templates');
+        expect(init.method).toBe('POST');
+        expect(init.headers['Authorization']).toBe('Bearer vendor-token');
+        expect(JSON.parse(init.body)).toEqual(PAYLOAD);
+        expect(JSON.stringify(fetchMock.mock.calls)).not.toContain('test-token'); // never the platform token
+      });
+
+      it('createTemplate flags "already exists" so the caller syncs instead of failing', async () => {
+        fetchMock.mockResolvedValueOnce(jsonResponse(400, { error: { code: 100, error_subcode: 2388024, message: 'Invalid parameter', error_user_msg: 'Content in this language already exists' } }));
+        expect(await provider.createTemplate(VENDOR, '1000', PAYLOAD)).toMatchObject({ ok: false, alreadyExists: true, permissionDenied: false, subcode: 2388024 });
+      });
+
+      it('createTemplate flags a missing management permission (codes 10 / 200)', async () => {
+        fetchMock.mockResolvedValueOnce(jsonResponse(403, { error: { code: 200, message: '(#200) Requires whatsapp_business_management permission' } }));
+        const res = await provider.createTemplate(VENDOR, '1000', PAYLOAD);
+        expect(res).toMatchObject({ ok: false, permissionDenied: true, alreadyExists: false, code: 200 });
+      });
+
+      it('createTemplate reports a network failure without throwing and never leaks the token', async () => {
+        fetchMock.mockRejectedValueOnce(new Error('ECONNRESET'));
+        const res = await provider.createTemplate(VENDOR, '1000', PAYLOAD);
+        expect(res).toMatchObject({ ok: false, status: 0, message: 'ECONNRESET' });
+        expect(JSON.stringify(res)).not.toContain('vendor-token');
+      });
+
+      it('createTemplate is never retried (a retry could create a duplicate)', async () => {
+        fetchMock.mockResolvedValue(jsonResponse(500, { error: { code: 2, message: 'Service unavailable' } }));
+        await provider.createTemplate(VENDOR, '1000', PAYLOAD);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('uploadTemplateSample is unavailable without META_APP_ID', async () => {
+        delete process.env['META_APP_ID'];
+        const p = new MetaCloudApiProvider();
+        expect(p.templateSampleUploadConfigured()).toBe(false);
+        expect(await p.uploadTemplateSample(VENDOR, { buffer: Buffer.from('x'), mimeType: 'application/pdf', filename: 's.pdf' })).toMatchObject({ ok: false, notConfigured: true });
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it('uploadTemplateSample opens a session on the app then uploads the bytes and returns the handle', async () => {
+        process.env['META_APP_ID'] = 'app-1';
+        fetchMock.mockResolvedValueOnce(jsonResponse(200, { id: 'upload:abc' })).mockResolvedValueOnce(jsonResponse(200, { h: '4::handle' }));
+        const res = await provider.uploadTemplateSample(VENDOR, { buffer: Buffer.from('%PDF'), mimeType: 'application/pdf', filename: 'sample.pdf' });
+        expect(res).toEqual({ ok: true, handle: '4::handle' });
+        const [openUrl, openInit] = fetchMock.mock.calls[0];
+        expect(openUrl).toContain('/app-1/uploads?');
+        expect(openUrl).toContain('file_length=4');
+        expect(openUrl).toContain('file_type=application%2Fpdf');
+        expect(openInit.headers['Authorization']).toBe('Bearer vendor-token');
+        const [sendUrl, sendInit] = fetchMock.mock.calls[1];
+        expect(sendUrl).toBe('https://graph.facebook.com/v21.0/upload:abc');
+        expect(sendInit.headers['Authorization']).toBe('OAuth vendor-token');
+        expect(sendInit.headers['file_offset']).toBe('0');
+      });
+
+      it('uploadTemplateSample surfaces a Graph error from either step', async () => {
+        process.env['META_APP_ID'] = 'app-1';
+        fetchMock.mockResolvedValueOnce(jsonResponse(400, { error: { code: 100, message: 'Unsupported post request' } }));
+        expect(await provider.uploadTemplateSample(VENDOR, { buffer: Buffer.from('x'), mimeType: 'application/pdf', filename: 's.pdf' })).toMatchObject({ ok: false, code: 100, notConfigured: false });
+      });
+    });
   });
 
   it('uploads media then sends a document message referencing the returned media id', async () => {

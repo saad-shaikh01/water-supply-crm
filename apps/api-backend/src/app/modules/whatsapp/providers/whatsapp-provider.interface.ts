@@ -24,6 +24,26 @@ export type ListTemplatesResult =
   | { ok: true; templates: MetaTemplateRecord[] }
   | { ok: false; status: number; code: number | null; message: string };
 
+/** Meta's reply to creating a message template (`POST /{waba}/message_templates`). */
+export type CreateTemplateResult =
+  | { ok: true; id: string; status: string; category: string | null }
+  | {
+      ok: false;
+      status: number;
+      code: number | null;
+      subcode: number | null;
+      message: string;
+      /** A template with this name + language already exists on the WABA (so: not an error, just sync). */
+      alreadyExists: boolean;
+      /** The token lacks `whatsapp_business_management` / the business permission to manage templates. */
+      permissionDenied: boolean;
+    };
+
+/** Header-sample upload (Resumable Upload API) result — `handle` goes into a template's `header_handle`. */
+export type UploadTemplateSampleResult =
+  | { ok: true; handle: string }
+  | { ok: false; status: number; code: number | null; message: string; notConfigured: boolean };
+
 /**
  * Why a send did not go out. `retryable` is true ONLY when the message provably never reached WhatsApp
  * (media upload dropped, connection refused, Meta 429/5xx) — re-sending can then never duplicate it.
@@ -75,6 +95,12 @@ export interface IWhatsAppProvider {
   fetchPhoneNumberInfo(creds: WhatsAppCredentials): Promise<PhoneNumberInfoResult>;
   /** Reads the message templates (name + review status) of a WhatsApp Business Account. Read-only. */
   listTemplates(creds: WhatsAppCredentials, wabaId: string): Promise<ListTemplatesResult>;
+  /** Creates a message template on a WABA (goes into Meta review). Never retried automatically. */
+  createTemplate(creds: WhatsAppCredentials, wabaId: string, payload: Record<string, unknown>): Promise<CreateTemplateResult>;
+  /** Uploads a sample header file (PDF/image) for a template via Meta's Resumable Upload API. Needs META_APP_ID. */
+  uploadTemplateSample(creds: WhatsAppCredentials, file: { buffer: Buffer; mimeType: string; filename: string }): Promise<UploadTemplateSampleResult>;
+  /** Whether sample-file uploads can run on this server (META_APP_ID present). */
+  templateSampleUploadConfigured(): boolean;
   /** META_APP_ID + META_WA_APP_SECRET present — i.e. Embedded Signup codes can be exchanged on this server. */
   embeddedSignupConfigured(): boolean;
   /** Embedded Signup: swaps the one-time OAuth code for the business token. Neither is ever logged. */

@@ -1,11 +1,13 @@
 'use client';
 
 import { useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Copy, Loader2, RefreshCw } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Copy, Loader2, RefreshCw, Send } from 'lucide-react';
 import { toast } from 'sonner';
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from '@water-supply-crm/ui';
-import type { TemplateItem } from '../api/whatsapp-account.api';
-import { useSaveWhatsAppSettings, useSyncWhatsAppTemplates, useWhatsAppTemplates } from '../hooks/use-whatsapp-account';
+import {
+  Badge, Button, Card, CardContent, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Label,
+} from '@water-supply-crm/ui';
+import type { SubmitTemplatesResult, TemplateItem } from '../api/whatsapp-account.api';
+import { useSaveWhatsAppSettings, useSubmitWhatsAppTemplates, useSyncWhatsAppTemplates, useWhatsAppTemplates } from '../hooks/use-whatsapp-account';
 
 const STATUS_STYLE: Record<string, { label: string; className: string }> = {
   APPROVED: { label: 'Approved', className: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300' },
@@ -40,7 +42,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
-function TemplateRow({ t }: { t: TemplateItem }) {
+function TemplateRow({ t, canManage, onSubmit }: { t: TemplateItem; canManage: boolean; onSubmit: (t: TemplateItem) => void }) {
   const [open, setOpen] = useState(false);
   const st = STATUS_STYLE[t.status] ?? { label: t.status, className: 'bg-zinc-100 text-zinc-700' };
   const header = t.header.type === 'NONE' ? 'None' : t.header.type === 'TEXT' ? `Text — "${t.header.text}"` : `${t.header.type === 'DOCUMENT' ? 'Document (PDF)' : 'Image'} — upload any sample file`;
@@ -78,10 +80,16 @@ function TemplateRow({ t }: { t: TemplateItem }) {
               ))}
             </ul>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {canManage && t.canSubmit && (
+              <Button type="button" size="sm" onClick={() => onSubmit(t)}>
+                <Send className="mr-1.5 h-3.5 w-3.5" /> Submit to Meta
+              </Button>
+            )}
             <CopyButton text={t.finalName} label="Copy name" />
             <CopyButton text={t.body} label="Copy body" />
           </div>
+          {canManage && !t.canSubmit && t.submitBlockedReason && <p className="text-[11px] text-muted-foreground">{t.submitBlockedReason}</p>}
         </div>
       )}
     </div>
@@ -92,7 +100,11 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
   const { data, isLoading, isError } = useWhatsAppTemplates(vendorId);
   const sync = useSyncWhatsAppTemplates(vendorId);
   const save = useSaveWhatsAppSettings(vendorId);
+  const submit = useSubmitWhatsAppTemplates(vendorId);
   const [suffix, setSuffix] = useState<string | null>(null);
+  const [includeOptional, setIncludeOptional] = useState(false);
+  const [confirm, setConfirm] = useState<{ items: TemplateItem[] } | null>(null);
+  const [result, setResult] = useState<SubmitTemplatesResult | null>(null);
 
   if (isLoading) {
     return (
@@ -106,6 +118,21 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
   const suffixValue = suffix ?? data.templateSuffix ?? '';
   const customer = data.items.filter((i) => !i.internal);
   const staff = data.items.filter((i) => i.internal);
+  // What "Submit missing" would send: required ones by default, everything missing with the checkbox.
+  const missing = data.items.filter((i) => i.canSubmit && (includeOptional || i.required));
+  const submitSingle = (t: TemplateItem) => setConfirm({ items: [t] });
+  const submitMissing = () => setConfirm({ items: missing });
+  const runSubmit = () => {
+    if (!confirm) return;
+    // Send exactly the list the user just confirmed (not "whatever is missing now").
+    submit.mutate({ names: confirm.items.map((i) => i.name) }, {
+      onSuccess: (r) => {
+        setResult(r);
+        setConfirm(null);
+      },
+      onError: () => setConfirm(null),
+    });
+  };
 
   return (
     <Card>
@@ -117,13 +144,42 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
           </Badge>
         </CardTitle>
         <p className="text-sm text-muted-foreground">
-          WhatsApp only delivers business messages that use templates approved by Meta. Create each template below in <b>Meta WhatsApp Manager → Message templates</b>
-          {' '}with exactly this name and text (the text already carries your business name <b>{data.brand}</b>), wait for approval, then press <b>Refresh status</b>.
+          WhatsApp only delivers business messages that use templates approved by Meta. Press <b>Submit to Meta</b> to send the templates below for review — they already carry
+          {' '}your business name <b>{data.brand}</b>. Meta usually answers within minutes to a day; then press <b>Refresh status</b>.
+          (You can still create them by hand in <b>Meta WhatsApp Manager → Message templates</b> with exactly the same name and text.)
           Messages whose template is not approved are skipped (never sent from anyone else&apos;s account).
         </p>
       </CardHeader>
       <CardContent className="space-y-5">
+        {data.sharedSender && (
+          <div className="rounded-xl border border-border/50 bg-accent/30 p-3 text-xs text-muted-foreground" data-testid="shared-sender-note">
+            This WhatsApp Business Account is also used by {data.sharedWithCount} other brand{data.sharedWithCount === 1 ? '' : 's'}. Template names are shared across it, so
+            {data.templateSuffix ? (
+              <> yours are named <span className="font-mono">&lt;name&gt;_{data.templateSuffix}</span> and carry your own business name.</>
+            ) : (
+              <> your brand uses the plain names — other brands must use a suffix.</>
+            )}
+          </div>
+        )}
+
+        {canManage && data.hasAccount && data.submitBlockedReason && (
+          <p className="rounded-xl border border-amber-300/60 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-200" data-testid="submit-blocked">
+            Submitting is not available yet: {data.submitBlockedReason}
+          </p>
+        )}
+
         <div className="flex flex-wrap items-center gap-3">
+          {canManage && data.hasAccount && !data.submitBlockedReason && (
+            <>
+              <Button type="button" size="sm" disabled={submit.isPending || missing.length === 0} onClick={submitMissing}>
+                {submit.isPending ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Send className="mr-1.5 h-3.5 w-3.5" />}
+                Submit {missing.length} missing to Meta
+              </Button>
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <input type="checkbox" checked={includeOptional} onChange={(e) => setIncludeOptional(e.target.checked)} /> Include optional &amp; staff templates
+              </label>
+            </>
+          )}
           {canManage && data.hasAccount && (
             <Button type="button" variant="outline" size="sm" disabled={sync.isPending || !data.canSync} onClick={() => sync.mutate()}>
               {sync.isPending ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 h-3.5 w-3.5" />} Refresh status
@@ -163,13 +219,61 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
 
         <div className="space-y-2">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Customer messages</p>
-          {customer.map((t) => <TemplateRow key={t.name} t={t} />)}
+          {customer.map((t) => <TemplateRow key={t.name} t={t} canManage={canManage} onSubmit={submitSingle} />)}
         </div>
         <div className="space-y-2">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Staff messages (optional)</p>
-          {staff.map((t) => <TemplateRow key={t.name} t={t} />)}
+          {staff.map((t) => <TemplateRow key={t.name} t={t} canManage={canManage} onSubmit={submitSingle} />)}
         </div>
+
+        {result && (
+          <div className="space-y-2 rounded-xl border border-border/50 p-4 text-xs" data-testid="submit-result">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-semibold">Submission result</p>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setResult(null)}>Dismiss</Button>
+            </div>
+            {result.aborted && <p className="font-medium text-destructive">{result.aborted}</p>}
+            {result.submitted.length > 0 && (
+              <div>
+                <p className="font-semibold text-emerald-700 dark:text-emerald-300">Sent for review ({result.submitted.length})</p>
+                <ul className="font-mono">{result.submitted.map((s) => <li key={s.finalName}>{s.finalName} — {s.status.toLowerCase()}</li>)}</ul>
+              </div>
+            )}
+            {result.skipped.length > 0 && (
+              <div>
+                <p className="font-semibold text-muted-foreground">Skipped ({result.skipped.length})</p>
+                <ul>{result.skipped.map((s) => <li key={s.finalName}><span className="font-mono">{s.finalName}</span> — {s.reason}</li>)}</ul>
+              </div>
+            )}
+            {result.failed.length > 0 && (
+              <div>
+                <p className="font-semibold text-destructive">Failed ({result.failed.length})</p>
+                <ul>{result.failed.map((s) => <li key={s.finalName}><span className="font-mono">{s.finalName}</span> — {s.message}</li>)}</ul>
+              </div>
+            )}
+          </div>
+        )}
       </CardContent>
+
+      <Dialog open={!!confirm} onOpenChange={(o) => { if (!o && !submit.isPending) setConfirm(null); }}>
+        <DialogContent className="max-w-lg rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>Submit {confirm?.items.length ?? 0} template{confirm?.items.length === 1 ? '' : 's'} to Meta?</DialogTitle>
+            <DialogDescription>
+              They are sent for review under the name <b>{data.brand}</b>. Once submitted the text cannot be edited here; Meta decides within minutes to a day.
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-64 space-y-0.5 overflow-auto rounded-lg bg-accent/40 p-3 font-mono text-xs" data-testid="confirm-list">
+            {confirm?.items.map((i) => <li key={i.finalName}>{i.finalName}</li>)}
+          </ul>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={submit.isPending} onClick={() => setConfirm(null)}>Cancel</Button>
+            <Button type="button" disabled={submit.isPending || !confirm?.items.length} onClick={runSubmit}>
+              {submit.isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />} Submit
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }

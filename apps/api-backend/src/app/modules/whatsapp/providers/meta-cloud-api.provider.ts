@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { ExchangeCodeResult, IWhatsAppProvider, ListTemplatesResult, SubscribeAppResult, MetaTemplateRecord, PhoneNumberInfoResult, SendResult, WhatsAppCredentials } from './whatsapp-provider.interface';
+import { CreateTemplateResult, ExchangeCodeResult, IWhatsAppProvider, UploadTemplateSampleResult, ListTemplatesResult, SubscribeAppResult, MetaTemplateRecord, PhoneNumberInfoResult, SendResult, WhatsAppCredentials } from './whatsapp-provider.interface';
 import { normalizePhone } from '../phone.util';
 
 const TIMEOUT_MS = 12_000;
@@ -105,6 +105,89 @@ export class MetaCloudApiProvider implements IWhatsAppProvider, OnModuleInit {
       }
     }
     return { ok: true, templates };
+  }
+
+  async createTemplate(creds: WhatsAppCredentials, wabaId: string, payload: Record<string, unknown>): Promise<CreateTemplateResult> {
+    const c = this.creds(creds);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    try {
+      const res = await fetch(`https://graph.facebook.com/${c.apiVersion}/${encodeURIComponent(wabaId)}/message_templates`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${c.accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      const body: any = await res.json().catch(() => null);
+      if (res.ok && body?.id) {
+        return { ok: true, id: String(body.id), status: String(body.status ?? 'PENDING'), category: body.category ? String(body.category) : null };
+      }
+      const code: number | null = body?.error?.code ?? null;
+      const subcode: number | null = body?.error?.error_subcode ?? null;
+      // error_user_msg is Meta's human-readable reason ("Message template already exists…", "Invalid parameter"…).
+      const message = String(body?.error?.error_user_msg ?? body?.error?.message ?? `HTTP ${res.ok ? 'reply without a template id' : res.status}`).slice(0, 300);
+      return {
+        ok: false,
+        status: res.status,
+        code,
+        subcode,
+        message,
+        alreadyExists: subcode === 2388024 || /already exist/i.test(message),
+        permissionDenied: code === 10 || code === 200,
+      };
+    } catch (err: any) {
+      // A timeout / reset is ambiguous (Meta may have created it) — the caller re-syncs instead of assuming failure.
+      return {
+        ok: false, status: 0, code: null, subcode: null, alreadyExists: false, permissionDenied: false,
+        message: err?.name === 'AbortError' ? 'Timed out reaching WhatsApp' : String(err?.message ?? err).slice(0, 300),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  templateSampleUploadConfigured(): boolean {
+    return !!process.env['META_APP_ID'];
+  }
+
+  /**
+   * Resumable Upload API: (1) open an upload session on the app, (2) send the bytes → file handle.
+   * The handle is only valid as a template `header_handle` example. Token is never logged or echoed.
+   */
+  async uploadTemplateSample(creds: WhatsAppCredentials, file: { buffer: Buffer; mimeType: string; filename: string }): Promise<UploadTemplateSampleResult> {
+    const appId = process.env['META_APP_ID'];
+    if (!appId) return { ok: false, status: 0, code: null, notConfigured: true, message: 'META_APP_ID is not configured on this server' };
+    const c = this.creds(creds);
+    const fail = (status: number, body: any, fallback: string): UploadTemplateSampleResult => ({
+      ok: false, status, code: body?.error?.code ?? null, notConfigured: false,
+      message: String(body?.error?.message ?? fallback).slice(0, 300),
+    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS * 2);
+    try {
+      const params = new URLSearchParams({ file_length: String(file.buffer.length), file_type: file.mimeType, file_name: file.filename });
+      const open = await fetch(`https://graph.facebook.com/${c.apiVersion}/${encodeURIComponent(appId)}/uploads?${params.toString()}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${c.accessToken}` },
+        signal: controller.signal,
+      });
+      const openBody: any = await open.json().catch(() => null);
+      if (!open.ok || !openBody?.id) return fail(open.status, openBody, `HTTP ${open.status}`);
+
+      const send = await fetch(`https://graph.facebook.com/${c.apiVersion}/${String(openBody.id)}`, {
+        method: 'POST',
+        headers: { Authorization: `OAuth ${c.accessToken}`, file_offset: '0' },
+        body: new Uint8Array(file.buffer),
+        signal: controller.signal,
+      });
+      const sendBody: any = await send.json().catch(() => null);
+      if (!send.ok || !sendBody?.h) return fail(send.status, sendBody, `HTTP ${send.status}`);
+      return { ok: true, handle: String(sendBody.h) };
+    } catch (err: any) {
+      return { ok: false, status: 0, code: null, notConfigured: false, message: err?.name === 'AbortError' ? 'Timed out reaching WhatsApp' : String(err?.message ?? err).slice(0, 300) };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   embeddedSignupConfigured(): boolean {

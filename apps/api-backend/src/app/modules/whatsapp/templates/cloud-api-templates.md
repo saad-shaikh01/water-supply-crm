@@ -159,8 +159,8 @@ Thank you for choosing Blue Ice.
 
 ---
 
-### 6b. `payment_overdue_warning`  — Balance still pending after a statement (text only, no PDF)
-- **Category:** UTILITY · **Language:** English
+### 6b. `payment_overdue_warning`  — Balance still pending after a statement (Header = Document: the statement PDF)
+- **Category:** UTILITY · **Language:** English · **Header:** Document (PDF) — `sendWarning` always attaches the statement; Meta rejects a send without it (#132012)
 - **Wired:** balance-reminder "Overdue warning" send mode (`sendKind=warning`). Sent only to customers
   who already received a monthly statement this cycle, still owe ≥ the vendor's `warningMinBalance`,
   and were not warned yet this month. Deliberately factual (UTILITY) wording — a service-continuity

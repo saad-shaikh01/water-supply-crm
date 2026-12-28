@@ -31,6 +31,7 @@ describeDb('WhatsApp accounts (real Postgres)', () => {
     sendMessage: jest.fn().mockResolvedValue(true),
     sendDocument: jest.fn().mockResolvedValue(true),
     listTemplates: jest.fn(async () => ({ ok: true as const, templates: [] as Array<{ name: string; language: string; category: string | null; status: string; rejectedReason: string | null }> })),
+    templateSampleUploadConfigured: jest.fn().mockReturnValue(true),
   };
   const audit = { log: jest.fn(async () => undefined) };
   const cache = { get: jest.fn(async () => undefined), set: jest.fn(async () => undefined) };

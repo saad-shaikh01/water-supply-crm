@@ -43,6 +43,10 @@ export interface TemplateItem {
   /** APPROVED | PENDING | REJECTED | PAUSED | … | NOT_FOUND (synced, absent on Meta) | UNKNOWN (never synced) */
   status: string;
   rejectedReason: string | null;
+  /** May be created on Meta from the portal right now. */
+  canSubmit: boolean;
+  /** Why not (already on Meta, number not ready, name collision, server cannot upload samples…). */
+  submitBlockedReason: string | null;
 }
 
 export interface TemplatesView {
@@ -52,10 +56,33 @@ export interface TemplatesView {
   hasAccount: boolean;
   syncedAt: string | null;
   canSync: boolean;
+  /** Other brands using the same WhatsApp Business Account (count only — their names are never sent to a vendor). */
+  sharedWithCount: number;
+  sharedSender: boolean;
+  /** Why "Submit to Meta" is unavailable for the whole account (null = available). */
+  submitBlockedReason: string | null;
+  /** The server can upload the sample file Meta needs for document / image templates. */
+  sampleUploadAvailable: boolean;
   approvedRequired: number;
   totalRequired: number;
   items: TemplateItem[];
   canEdit: boolean;
+}
+
+export interface SubmitTemplatesPayload {
+  /** Catalogue base names. Omit = every required template that is missing. */
+  names?: string[];
+  /** With no names: also the optional / staff templates. */
+  includeOptional?: boolean;
+}
+
+export interface SubmitTemplatesResult {
+  submitted: Array<{ name: string; finalName: string; status: string }>;
+  skipped: Array<{ name: string; finalName: string; reason: string }>;
+  failed: Array<{ name: string; finalName: string; message: string }>;
+  /** Set when the run stopped early — the remaining templates were NOT attempted. */
+  aborted: string | null;
+  templates: TemplatesView;
 }
 
 export interface WhatsAppAccountView {
@@ -109,6 +136,8 @@ export const whatsAppAccountApi = {
   disconnect: (vendorId?: string) => apiClient.delete<WhatsAppAccountView>(base(vendorId)),
   templates: (vendorId?: string) => apiClient.get<TemplatesView>(`${base(vendorId)}/templates`),
   syncTemplates: (vendorId?: string) => apiClient.post<TemplatesView>(`${base(vendorId)}/templates/sync`),
+  submitTemplates: (payload: SubmitTemplatesPayload, vendorId?: string) =>
+    apiClient.post<SubmitTemplatesResult>(`${base(vendorId)}/templates/submit`, payload),
   saveSettings: (templateSuffix: string | null, vendorId?: string) =>
     apiClient.patch<WhatsAppAccountView>(`${base(vendorId)}/settings`, { templateSuffix }),
   // platform admin only

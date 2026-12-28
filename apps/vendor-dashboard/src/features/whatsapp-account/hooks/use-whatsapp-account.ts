@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { whatsAppAccountApi, type ConnectWhatsAppPayload } from '../api/whatsapp-account.api';
+import { whatsAppAccountApi, type ConnectWhatsAppPayload, type SubmitTemplatesPayload } from '../api/whatsapp-account.api';
 
 const KEY = 'whatsapp-account';
 
@@ -79,6 +79,21 @@ export const useSyncWhatsAppTemplates = (vendorId?: string) => {
       toast.success(`Template status refreshed — ${v.approvedRequired} of ${v.totalRequired} required templates approved`);
     },
     onError: (e) => toast.error(waErrorOf(e, 'Could not refresh template status')),
+  });
+};
+
+export const useSubmitWhatsAppTemplates = (vendorId?: string) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: SubmitTemplatesPayload) => whatsAppAccountApi.submitTemplates(payload, vendorId).then((r) => r.data),
+    onSuccess: (r) => {
+      qc.setQueryData([KEY, 'templates', vendorId ?? 'self'], r.templates);
+      if (r.aborted) toast.error(r.aborted);
+      else if (r.failed.length) toast.error(`${r.failed.length} template(s) could not be submitted — see the details below`);
+      if (r.submitted.length) toast.success(`${r.submitted.length} template(s) sent to Meta for review`);
+      else if (!r.aborted && !r.failed.length) toast.info('Nothing to submit — these templates are already on WhatsApp');
+    },
+    onError: (e) => toast.error(waErrorOf(e, 'Could not submit templates')),
   });
 };
 

@@ -333,8 +333,9 @@ The risk is real: P0 is fail-closed and P2 moves credentials from env to DB. Rul
   `WhatsAppTemplate` mirrors Meta's review status via a **read-only** sync (`GET /{waba}/message_templates`), on demand and daily.
   After a sync, a template Meta is known not to have approved is **skipped with a log line** instead of failing at Meta; Blue Ice
   (allow-list) is exempt from this gate. UI: Settings -> WhatsApp -> "Message templates" (status per template, exact name/body to copy).
-- **NOT built (deliberate):** (a) auto-submitting templates to Meta — document/image-header templates need the Resumable Upload API
-  (a Meta App id/secret) and cannot be validated without a real WABA, so submission stays manual with copy-ready text; (b) Meta
+- **Template submission (added 2026-12-28):** the portal now creates the missing templates on Meta itself — see
+  `docs/features/whatsapp-template-submission.md`. Manual creation in WhatsApp Manager still works.
+- **NOT built (deliberate):** (a) _(superseded — see above)_ auto-submitting templates to Meta; (b) Meta
   webhook (delivery/read/quality/template-status push) — polling covers template status, a public signed endpoint is extra surface;
   (c) hard warm-up daily caps — Cloud API enforces its own messaging tiers and a hard cap would silently drop legitimate receipts;
   revisit if a vendor's quality rating drops.

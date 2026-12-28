@@ -128,7 +128,8 @@ Thank you for choosing {{brand}}.`,
   },
   {
     name: N.PAYMENT_OVERDUE_WARNING, title: 'Overdue warning', usedFor: 'Follow-up after a statement when the balance is still pending', required: false,
-    header: { type: 'NONE' },
+    // DOCUMENT: BalanceReminderService.sendWarning attaches the statement PDF — Meta rejects a send without it (#132012).
+    header: { type: 'DOCUMENT' },
     body: `Assalamu Alaikum, *{{1}}*
 
 Customer Code: *{{2}}*
