@@ -97,6 +97,27 @@ export const useSubmitWhatsAppTemplates = (vendorId?: string) => {
   });
 };
 
+export const useWhatsAppTemplateText = (name: string, vendorId: string | undefined, enabled: boolean) =>
+  useQuery({
+    queryKey: [KEY, 'template-text', vendorId ?? 'self', name],
+    queryFn: () => whatsAppAccountApi.templateText(name, vendorId).then((r) => r.data),
+    enabled,
+    retry: false,
+  });
+
+export const useEditWhatsAppTemplate = (vendorId?: string) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { name: string; body: string }) => whatsAppAccountApi.editTemplate(v.name, v.body, vendorId).then((r) => r.data),
+    onSuccess: (view, v) => {
+      qc.setQueryData([KEY, 'templates', vendorId ?? 'self'], view);
+      qc.invalidateQueries({ queryKey: [KEY, 'template-text', vendorId ?? 'self', v.name] });
+      toast.success('New text sent to Meta for review');
+    },
+    onError: (e) => toast.error(waErrorOf(e, 'Could not change the template')),
+  });
+};
+
 export const useSaveWhatsAppSettings = (vendorId?: string) => {
   const refresh = useRefreshing(vendorId);
   const qc = useQueryClient();

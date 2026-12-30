@@ -32,16 +32,47 @@ const MAX_HEADER_TEXT = 60;
 
 export class TemplateSubmitError extends Error {}
 
+const placeholdersOf = (text: string) => (text.match(/\{\{\d+\}\}/g) ?? []).sort();
+
+/**
+ * A body the vendor typed themselves. The wording is free; the variables are not: the code sends values by position,
+ * so every {{n}} of the catalogue entry must appear exactly once and nothing else may look like a variable.
+ * Returns the text as it will be sent to Meta.
+ */
+export function checkCustomBody(t: CatalogTemplate, raw: string): string {
+  const body = raw.replace(/\r\n?/g, '\n').trim();
+  if (!body) throw new TemplateSubmitError('The message text is empty');
+  const wanted = placeholdersOf(t.body);
+  if (placeholdersOf(body).join() !== wanted.join()) {
+    throw new TemplateSubmitError(wanted.length ? `The text must contain each of these variables exactly once: ${wanted.join(' ')}` : 'This template has no variables — remove the {{…}} from the text');
+  }
+  if (/[{}]/.test(body.replace(/\{\{\d+\}\}/g, ''))) throw new TemplateSubmitError('The characters { } are only allowed in the variables');
+  checkBody(t, body);
+  return body;
+}
+
+function checkBody(t: CatalogTemplate, body: string): void {
+  if (body.length > MAX_BODY) throw new TemplateSubmitError(`Template "${t.name}" body is ${body.length} characters (Meta limit ${MAX_BODY}) — shorten the text`);
+  if (/^\s*\{\{\d+\}\}/.test(body) || /\{\{\d+\}\}\s*$/.test(body)) throw new TemplateSubmitError(`Template "${t.name}": Meta does not allow a variable at the very start or end of the body`);
+}
+
+/** The BODY component, with the sample values Meta reviews the variables against. */
+export function bodyComponent(t: CatalogTemplate, text: string): MetaTemplateComponent {
+  return t.variables.length > 0 ? { type: 'BODY', text, example: { body_text: [t.sample] } } : { type: 'BODY', text };
+}
+
 /**
  * `brand` = the business name written into the text, or `null` for wording with no name at all (the default the
  * portal uses: "Thank you for choosing us.").
  */
-export function buildSubmitPayload(t: CatalogTemplate, brand: string | null, finalName: string, headerHandle?: string): MetaTemplatePayload {
+export function buildSubmitPayload(t: CatalogTemplate, brand: string | null, finalName: string, headerHandle?: string, customBody?: string): MetaTemplatePayload {
   if (!NAME_RE.test(finalName)) throw new TemplateSubmitError(`Invalid template name "${finalName}" (lowercase letters, digits and underscores only)`);
   if (t.variables.length !== t.sample.length) throw new TemplateSubmitError(`Template "${t.name}": variables and samples do not match`);
 
   let body: string;
-  if (brand === null) {
+  if (customBody !== undefined) {
+    body = checkCustomBody(t, customBody);
+  } else if (brand === null) {
     body = renderNeutralBody(t);
   } else {
     const cleanBrand = brand.replace(/\s+/g, ' ').trim();
@@ -50,8 +81,7 @@ export function buildSubmitPayload(t: CatalogTemplate, brand: string | null, fin
     if (/[{}*_~`]/.test(cleanBrand)) throw new TemplateSubmitError('Business name must not contain { } * _ ~ or ` (WhatsApp would read them as formatting)');
     body = renderTemplateBody(t, cleanBrand);
   }
-  if (body.length > MAX_BODY) throw new TemplateSubmitError(`Template "${t.name}" body is ${body.length} characters (Meta limit ${MAX_BODY}) — the business name is too long`);
-  if (/^\s*\{\{\d+\}\}/.test(body) || /\{\{\d+\}\}\s*$/.test(body)) throw new TemplateSubmitError(`Template "${t.name}": Meta does not allow a variable at the very start or end of the body`);
+  checkBody(t, body);
 
   const components: MetaTemplateComponent[] = [];
   const kind = headerMediaKind(t);
@@ -62,7 +92,7 @@ export function buildSubmitPayload(t: CatalogTemplate, brand: string | null, fin
     if (t.header.text.length > MAX_HEADER_TEXT || /\{\{/.test(t.header.text)) throw new TemplateSubmitError(`Template "${t.name}": invalid header text`);
     components.push({ type: 'HEADER', format: 'TEXT', text: t.header.text });
   }
-  components.push(t.variables.length > 0 ? { type: 'BODY', text: body, example: { body_text: [t.sample] } } : { type: 'BODY', text: body });
+  components.push(bodyComponent(t, body));
 
   return { name: finalName, language: SUBMIT_LANGUAGE, category: SUBMIT_CATEGORY, components };
 }

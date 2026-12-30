@@ -653,6 +653,54 @@ describe('WhatsAppAccountService', () => {
     });
   });
 
+  describe('edit template text', () => {
+    const live = (status = 'APPROVED') => ({
+      ok: true,
+      template: { id: 'meta-1', status, components: [{ type: 'BODY', text: 'Old {{1}} and {{2}} text' }, { type: 'FOOTER', text: 'Footer' }] },
+    });
+    let p: any;
+
+    beforeEach(() => {
+      p = provider as any;
+      p.findTemplate = jest.fn().mockResolvedValue(live());
+      p.editTemplate = jest.fn().mockResolvedValue({ ok: true });
+      prisma.whatsAppTemplate.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+      prisma.vendor.findUnique.mockResolvedValue({ id: 'v-lorem', name: 'Lorem Water', whatsappTemplateSuffix: 'lorem', branding: null, whatsappAccount: acctRow({ wabaId: '1000' }) });
+    });
+
+    it('sends the new body with its samples, keeps the other components and marks it pending', async () => {
+      await service.editVendorTemplate('v-lorem', actor, 'balance_reminder', 'Salam {{1}}, baqaya Rs. {{2}} hai.');
+      expect(p.findTemplate).toHaveBeenCalledWith(expect.anything(), '1000', 'balance_reminder_lorem', 'en');
+      expect(p.editTemplate).toHaveBeenCalledWith(expect.anything(), 'meta-1', [
+        { type: 'FOOTER', text: 'Footer' },
+        { type: 'BODY', text: 'Salam {{1}}, baqaya Rs. {{2}} hai.', example: { body_text: [['Ahmed', '1500.00']] } },
+      ]);
+      expect(prisma.whatsAppTemplate.updateMany.mock.calls[0][0].data.status).toBe('PENDING');
+    });
+
+    it.each([
+      ['a variable is removed', 'Salam {{1}}, shukriya.'],
+      ['a variable is added', 'Salam {{1}} {{2}} {{3}} ok'],
+      ['a variable is repeated', 'Salam {{1}} {{1}} {{2}} ok'],
+      ['it ends with a variable', 'Salam {{1}}, Rs. {{2}}'],
+    ])('rejects the text when %s', async (_why, body) => {
+      await expect(service.editVendorTemplate('v-lorem', actor, 'balance_reminder', body)).rejects.toThrow(BadRequestException);
+      expect(p.editTemplate).not.toHaveBeenCalled();
+    });
+
+    it('does not edit a template that Meta is still reviewing', async () => {
+      p.findTemplate.mockResolvedValue(live('PENDING'));
+      await expect(service.editVendorTemplate('v-lorem', actor, 'balance_reminder', 'A {{1}} B {{2}} C')).rejects.toThrow(/cannot be edited/);
+      expect(p.editTemplate).not.toHaveBeenCalled();
+    });
+
+    it("passes on Meta's refusal (for example the once-a-day limit)", async () => {
+      p.editTemplate.mockResolvedValue({ ok: false, status: 400, code: 100, message: 'Template can only be edited once every 24 hours' });
+      await expect(service.editVendorTemplate('v-lorem', actor, 'balance_reminder', 'A {{1}} B {{2}} C')).rejects.toThrow(/once every 24 hours/);
+      expect(prisma.whatsAppTemplate.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
   describe('view', () => {
     it('never exposes the token; shows who shares the sender only to the platform admin', async () => {
       process.env['WHATSAPP_ENABLED'] = 'true';

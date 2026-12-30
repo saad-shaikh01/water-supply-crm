@@ -83,6 +83,17 @@ export interface SubmitTemplatesPayload {
   includeBrand?: boolean;
   /** The name to write (only with includeBrand); omitted = the Company Profile name. */
   brandName?: string;
+  /** Own wording for ONE template (exactly one entry in `names`). */
+  customBody?: string;
+}
+
+/** A template's text as it is on WhatsApp right now. */
+export interface TemplateText {
+  name: string;
+  finalName: string;
+  status: string;
+  body: string;
+  editable: boolean;
 }
 
 export interface SubmitTemplatesResult {
@@ -147,6 +158,8 @@ export const whatsAppAccountApi = {
   syncTemplates: (vendorId?: string) => apiClient.post<TemplatesView>(`${base(vendorId)}/templates/sync`),
   submitTemplates: (payload: SubmitTemplatesPayload, vendorId?: string) =>
     apiClient.post<SubmitTemplatesResult>(`${base(vendorId)}/templates/submit`, payload),
+  templateText: (name: string, vendorId?: string) => apiClient.get<TemplateText>(`${base(vendorId)}/templates/${name}/text`),
+  editTemplate: (name: string, body: string, vendorId?: string) => apiClient.patch<TemplatesView>(`${base(vendorId)}/templates/${name}`, { body }),
   saveSettings: (templateSuffix: string | null, vendorId?: string) =>
     apiClient.patch<WhatsAppAccountView>(`${base(vendorId)}/settings`, { templateSuffix }),
   // platform admin only

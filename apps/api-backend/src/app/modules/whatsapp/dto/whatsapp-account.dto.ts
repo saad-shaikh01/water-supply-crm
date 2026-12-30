@@ -84,6 +84,20 @@ export class SubmitWhatsAppTemplatesDto {
   @IsString()
   @MaxLength(60)
   brandName?: string;
+
+  /** The vendor's own wording for ONE template (only with exactly one entry in `names`). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(1100)
+  customBody?: string;
+}
+
+/** New message text for a template that already exists on WhatsApp. */
+export class EditWhatsAppTemplateDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(1100)
+  body!: string;
 }
 
 export class LinkWhatsAppAccountDto {

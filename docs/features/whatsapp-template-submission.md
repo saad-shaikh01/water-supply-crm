@@ -187,3 +187,13 @@ Frontend: card renders blocked states, confirm lists names, result summary (vite
 - Meta webhook for push status (polling stays).
 - Category auto-reclassification by Meta (UTILITY -> MARKETING) just surfaces via sync status/category; show category badge.
 - `payment_recorded_corrected` catalogue entry (needs approved text).
+
+## Editing the message text (2026-12-30)
+
+Per template, from Settings → WhatsApp. The wording is free; every `{{n}}` of the catalogue entry must stay, exactly once (`checkCustomBody`).
+
+- **Not on WhatsApp yet:** *Edit text* submits that one template with the typed text (`customBody` on `POST .../templates/submit`, exactly one name). "Submit missing" still sends the standard text.
+- **Approved / Rejected / Paused:** the text is read live from Meta (`GET .../templates/:name/text`) and saved with `PATCH .../templates/:name` → Meta `POST /{template-id}`. All other components are sent back (media headers get a freshly uploaded sample). Local status becomes `PENDING`, then syncs.
+- **Pending / in appeal:** not editable.
+- Meta limits (approved): 1 edit per 24 h, 10 per 30 days. Meta does not document whether the old text keeps sending during re-review; the app sends only `APPROVED` templates, so assume messages are skipped until re-approval.
+- No migration. Edited text is not stored in our database (audit log keeps before/after). Not yet tried against a real WABA.

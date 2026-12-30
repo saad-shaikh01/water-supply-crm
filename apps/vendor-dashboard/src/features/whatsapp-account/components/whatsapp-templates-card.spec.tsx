@@ -5,10 +5,10 @@ import { WhatsAppTemplatesCard } from './whatsapp-templates-card';
 
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), warning: jest.fn(), error: jest.fn(), info: jest.fn() } }));
 jest.mock('../api/whatsapp-account.api', () => ({
-  whatsAppAccountApi: { templates: jest.fn(), submitTemplates: jest.fn(), syncTemplates: jest.fn(), saveSettings: jest.fn() },
+  whatsAppAccountApi: { templates: jest.fn(), submitTemplates: jest.fn(), syncTemplates: jest.fn(), saveSettings: jest.fn(), templateText: jest.fn(), editTemplate: jest.fn() },
 }));
 
-const api = whatsAppAccountApi as unknown as Record<'templates' | 'submitTemplates', jest.Mock>;
+const api = whatsAppAccountApi as unknown as Record<'templates' | 'submitTemplates' | 'templateText' | 'editTemplate', jest.Mock>;
 
 const item = (name: string, over: Partial<TemplateItem> = {}): TemplateItem => ({
   name, finalName: `${name}_lorem`, title: name, usedFor: 'x', required: true, internal: false, header: { type: 'NONE' },
@@ -158,5 +158,40 @@ describe('WhatsAppTemplatesCard — submit to Meta', () => {
     expect(within(await screen.findByTestId('confirm-list')).getAllByRole('listitem')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
     await waitFor(() => expect(api.submitTemplates).toHaveBeenCalledWith({ names: ['order_approved'], includeBrand: false }, undefined));
+  });
+});
+
+describe('WhatsAppTemplatesCard — edit message text', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  const withVars = { variables: ['Customer name'], sample: ['Ahmed'], rawBody: 'Hi {{1}}, thank you.', neutralBody: 'Hi {{1}}, thank you.' };
+  const result = (templates: TemplatesView) => ({ submitted: [{ name: 'balance_clear', finalName: 'balance_clear_lorem', status: 'PENDING' }], skipped: [], failed: [], aborted: null, templates });
+
+  it('submits a not-yet-created template with the typed text, and blocks a removed variable', async () => {
+    setup(view({ items: [item('balance_clear', withVars)] }));
+    fireEvent.click(await screen.findByRole('button', { name: /balance_clear/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Edit text/ }));
+    const box = screen.getByLabelText('Message text');
+    const send = () => within(screen.getByRole('dialog')).getByRole('button', { name: /Submit to Meta/ }) as HTMLButtonElement;
+
+    fireEvent.change(box, { target: { value: 'Salam, shukriya.' } });
+    expect(send().disabled).toBe(true);
+
+    api.submitTemplates.mockResolvedValue({ data: result(view()) });
+    fireEvent.change(box, { target: { value: 'Salam {{1}}, shukriya.' } });
+    fireEvent.click(send());
+    await waitFor(() => expect(api.submitTemplates).toHaveBeenCalledWith({ names: ['balance_clear'], customBody: 'Salam {{1}}, shukriya.' }, undefined));
+  });
+
+  it('edits an approved template starting from the text that is on WhatsApp', async () => {
+    api.templateText.mockResolvedValue({ data: { name: 'balance_clear', finalName: 'balance_clear_lorem', status: 'APPROVED', body: 'Live {{1}} text.', editable: true } });
+    api.editTemplate.mockResolvedValue({ data: view() });
+    setup(view({ items: [item('balance_clear', { ...withVars, status: 'APPROVED', canSubmit: false })] }));
+    fireEvent.click(await screen.findByRole('button', { name: /balance_clear/ }));
+    expect(await screen.findByText('Live {{1}} text.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Edit text/ }));
+    fireEvent.change(screen.getByLabelText('Message text'), { target: { value: 'New {{1}} text.' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save & send for review/ }));
+    await waitFor(() => expect(api.editTemplate).toHaveBeenCalledWith('balance_clear', 'New {{1}} text.', undefined));
   });
 });

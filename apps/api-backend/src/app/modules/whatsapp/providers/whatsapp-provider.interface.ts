@@ -39,6 +39,14 @@ export type CreateTemplateResult =
       permissionDenied: boolean;
     };
 
+/** One template as it exists on the WABA right now (needed to edit it). */
+export type FindTemplateResult =
+  | { ok: true; template: { id: string; status: string; components: Array<Record<string, unknown>> } | null }
+  | { ok: false; status: number; code: number | null; message: string };
+
+/** Meta's reply to editing a template (`POST /{template-id}`). */
+export type EditTemplateResult = { ok: true } | { ok: false; status: number; code: number | null; message: string };
+
 /** Header-sample upload (Resumable Upload API) result — `handle` goes into a template's `header_handle`. */
 export type UploadTemplateSampleResult =
   | { ok: true; handle: string }
@@ -97,6 +105,10 @@ export interface IWhatsAppProvider {
   listTemplates(creds: WhatsAppCredentials, wabaId: string): Promise<ListTemplatesResult>;
   /** Creates a message template on a WABA (goes into Meta review). Never retried automatically. */
   createTemplate(creds: WhatsAppCredentials, wabaId: string, payload: Record<string, unknown>): Promise<CreateTemplateResult>;
+  /** The template with this exact name + language, with its Meta id and components (null = not on the WABA). */
+  findTemplate(creds: WhatsAppCredentials, wabaId: string, name: string, language: string): Promise<FindTemplateResult>;
+  /** Replaces the components of an existing template (goes back into Meta review). Never retried automatically. */
+  editTemplate(creds: WhatsAppCredentials, templateId: string, components: Array<Record<string, unknown>>): Promise<EditTemplateResult>;
   /** Uploads a sample header file (PDF/image) for a template via Meta's Resumable Upload API. Needs META_APP_ID. */
   uploadTemplateSample(creds: WhatsAppCredentials, file: { buffer: Buffer; mimeType: string; filename: string }): Promise<UploadTemplateSampleResult>;
   /** Whether sample-file uploads can run on this server (META_APP_ID present). */

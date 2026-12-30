@@ -21,7 +21,7 @@ import { SecretBoxError, openSecret, sealSecret, secretKeyConfigured } from '../
 import { IWhatsAppProvider, WHATSAPP_PROVIDER, WhatsAppCredentials } from './providers/whatsapp-provider.interface';
 import { ConnectWhatsAppAccountDto, EmbeddedSignupDto, UpdateWhatsAppSettingsDto } from './dto/whatsapp-account.dto';
 import { TEMPLATE_CATALOG, renderNeutralBody, renderTemplateBody, templateNameFor } from './templates/template-catalog';
-import { SUBMIT_LANGUAGE, TemplateSubmitError, buildSubmitPayload, headerMediaKind } from './templates/template-submit';
+import { SUBMIT_LANGUAGE, TemplateSubmitError, bodyComponent, buildSubmitPayload, checkCustomBody, headerMediaKind } from './templates/template-submit';
 import { sampleFor } from './templates/template-samples';
 
 /** How a send leaves the building. */
@@ -108,6 +108,9 @@ export interface TemplateSubmitResult {
 
 /** Statuses that mean "Meta already has this template" — never submit it again. */
 const ON_META_STATUSES = new Set(['APPROVED', 'PENDING', 'REJECTED', 'PAUSED', 'DISABLED', 'IN_APPEAL', 'PENDING_DELETION', 'LIMIT_EXCEEDED', 'FLAGGED']);
+
+/** Statuses Meta lets a business edit. */
+const EDITABLE_STATUSES = new Set(['APPROVED', 'REJECTED', 'PAUSED']);
 
 const READY_CACHE_TTL_MS = 60_000;
 const HEALTH_CRON = '10 3 * * *';
@@ -846,7 +849,7 @@ export class WhatsAppAccountService implements OnModuleInit {
   async submitVendorTemplates(
     vendorId: string,
     actor: AuthUser,
-    opts: { names?: string[]; includeOptional?: boolean; includeBrand?: boolean; brandName?: string } = {},
+    opts: { names?: string[]; includeOptional?: boolean; includeBrand?: boolean; brandName?: string; customBody?: string } = {},
     ctx: { isSuperAdmin?: boolean } = {},
   ): Promise<TemplateSubmitResult & { templates: Awaited<ReturnType<WhatsAppAccountService['getTemplates']>> }> {
     const vendor = await this.prisma.vendor.findUnique({
@@ -872,6 +875,8 @@ export class WhatsAppAccountService implements OnModuleInit {
       if (unknown.length) throw new BadRequestException(`Unknown template: ${unknown.join(', ')}`);
       requested = new Set(opts.names);
     }
+
+    if (opts.customBody !== undefined && requested?.size !== 1) throw new BadRequestException('Your own message text can only be submitted for one template at a time.');
 
     if (this.submitting.has(acct.id)) throw new ConflictException('A template submission is already running for this WhatsApp number — wait a minute and check the statuses.');
     this.submitting.add(acct.id);
@@ -924,7 +929,7 @@ export class WhatsAppAccountService implements OnModuleInit {
 
         let payload;
         try {
-          payload = buildSubmitPayload(t, brand, finalName, headerHandle);
+          payload = buildSubmitPayload(t, brand, finalName, headerHandle, opts.customBody);
         } catch (err) {
           if (!(err instanceof TemplateSubmitError)) throw err;
           result.failed.push({ name: t.name, finalName, message: err.message });
@@ -963,6 +968,93 @@ export class WhatsAppAccountService implements OnModuleInit {
     }
     this.templateCache.delete(acct.id);
     return { ...result, templates: await this.getTemplates(vendorId, ctx) };
+  }
+
+  /** The text a template has on WhatsApp right now (it may differ from the catalogue), and whether it can be edited. */
+  async getTemplateText(vendorId: string, name: string) {
+    const { t, acct, finalName, creds } = await this.templateContext(vendorId, name);
+    const found = await this.findOnMeta(creds, acct, finalName);
+    const body = found.components.find((c) => c['type'] === 'BODY')?.['text'];
+    return { name: t.name, finalName, status: found.status, body: typeof body === 'string' ? body : '', editable: EDITABLE_STATUSES.has(found.status) };
+  }
+
+  /**
+   * Replace the message text of a template that already exists on the WABA. Header / footer / buttons are kept; the
+   * template goes back into Meta review. Meta limits an approved template to 1 edit a day and 10 in 30 days.
+   */
+  async editVendorTemplate(vendorId: string, actor: AuthUser, name: string, newBody: string, ctx: { isSuperAdmin?: boolean } = {}) {
+    const { t, acct, finalName, creds } = await this.templateContext(vendorId, name);
+    let body: string;
+    try {
+      body = checkCustomBody(t, newBody);
+    } catch (err) {
+      if (err instanceof TemplateSubmitError) throw new BadRequestException(err.message);
+      throw err;
+    }
+
+    if (this.submitting.has(acct.id)) throw new ConflictException('A template submission is already running for this WhatsApp number — wait a minute and check the statuses.');
+    this.submitting.add(acct.id);
+    try {
+      const found = await this.findOnMeta(creds, acct, finalName);
+      if (!EDITABLE_STATUSES.has(found.status)) throw new BadRequestException(`A template that is ${found.status.toLowerCase()} cannot be edited — wait for Meta to finish reviewing it.`);
+      const before = found.components.find((c) => c['type'] === 'BODY')?.['text'];
+
+      // Meta replaces ALL components with what is sent, so everything that must stay is sent back.
+      const components: Array<Record<string, unknown>> = [];
+      for (const c of found.components) {
+        if (c['type'] === 'BODY') continue;
+        if (c['type'] === 'HEADER' && (c['format'] === 'DOCUMENT' || c['format'] === 'IMAGE')) {
+          // The returned sample is a download URL, which Meta does not accept back — upload a fresh one.
+          const sample = await this.uploadSample(creds, c['format']);
+          if (!sample.handle) throw new BadRequestException(sample.error ?? 'Sample file upload failed');
+          components.push({ type: 'HEADER', format: c['format'], example: { header_handle: [sample.handle] } });
+        } else {
+          components.push(c);
+        }
+      }
+      components.push(bodyComponent(t, body) as unknown as Record<string, unknown>);
+
+      const res = await this.provider.editTemplate(creds, found.id, components);
+      if (res.ok === false) {
+        const hint = res.status === 0 ? ' — refresh the status to see whether the change arrived' : '';
+        throw new BadRequestException(`WhatsApp did not accept the change${res.code ? ` (code ${res.code})` : ''}: ${res.message}${hint}`);
+      }
+      // Stop treating it as approved until Meta says so again (the sync below brings the real status).
+      await this.prisma.whatsAppTemplate.updateMany({ where: { accountId: acct.id, name: finalName, language: SUBMIT_LANGUAGE }, data: { status: 'PENDING', rejectedReason: null } });
+      await this.audit.log({ vendorId, userId: actor.userId, userName: actor.name, action: 'UPDATE', entity: 'WhatsAppTemplate', entityId: acct.id, changes: { before: { name: finalName, body: before ?? null }, after: { name: finalName, body } } });
+      await this.syncAccountTemplates(acct, false);
+    } finally {
+      this.submitting.delete(acct.id);
+    }
+    this.templateCache.delete(acct.id);
+    return this.getTemplates(vendorId, ctx);
+  }
+
+  /** Shared checks for reading / editing one template: known name, usable account, no name clash on the WABA. */
+  private async templateContext(vendorId: string, name: string) {
+    const t = TEMPLATE_CATALOG.find((c) => c.name === name);
+    if (!t) throw new BadRequestException(`Unknown template: ${name}`);
+    const vendor = await this.requireVendor(vendorId);
+    const acct = vendor.whatsappAccount;
+    const suffix = vendor.whatsappTemplateSuffix ?? acct?.templateSuffix ?? null;
+    const availability = await this.submitAvailability(vendorId, acct, suffix);
+    if (availability.blockedReason || !acct) throw new BadRequestException(availability.blockedReason ?? 'Connect a WhatsApp number first.');
+    if (!acct.tokenCipher || !acct.tokenIv || !acct.tokenTag) throw new BadRequestException('No access token is stored for this WhatsApp number — re-enter your credentials.');
+    let token: string;
+    try {
+      token = openSecret({ cipher: acct.tokenCipher, iv: acct.tokenIv, tag: acct.tokenTag, keyVersion: acct.keyVersion });
+    } catch {
+      throw new BadRequestException('Stored access token could not be read — re-enter your credentials.');
+    }
+    const creds: WhatsAppCredentials = { accessToken: token, phoneNumberId: acct.phoneNumberId ?? '' };
+    return { t, acct, finalName: templateNameFor(t.name, suffix), creds };
+  }
+
+  private async findOnMeta(creds: WhatsAppCredentials, acct: WhatsAppAccount, finalName: string) {
+    const res = await this.provider.findTemplate(creds, acct.wabaId as string, finalName, SUBMIT_LANGUAGE);
+    if (res.ok === false) throw new BadRequestException(`WhatsApp could not read the template${res.code ? ` (code ${res.code})` : ''}: ${res.message}`);
+    if (!res.template) throw new NotFoundException(`"${finalName}" is not on WhatsApp yet`);
+    return res.template;
   }
 
   private async uploadSample(creds: WhatsAppCredentials, kind: 'DOCUMENT' | 'IMAGE'): Promise<{ handle?: string; error?: string }> {

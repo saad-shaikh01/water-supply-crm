@@ -1,13 +1,15 @@
 'use client';
 
 import { useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Copy, Loader2, RefreshCw, Send } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Copy, Loader2, Pencil, RefreshCw, Send } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   Badge, Button, Card, CardContent, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Label,
 } from '@water-supply-crm/ui';
 import type { SubmitTemplatesResult, TemplateItem } from '../api/whatsapp-account.api';
-import { useSaveWhatsAppSettings, useSubmitWhatsAppTemplates, useSyncWhatsAppTemplates, useWhatsAppTemplates } from '../hooks/use-whatsapp-account';
+import {
+  useEditWhatsAppTemplate, useSaveWhatsAppSettings, useSubmitWhatsAppTemplates, useSyncWhatsAppTemplates, useWhatsAppTemplates, useWhatsAppTemplateText, waErrorOf,
+} from '../hooks/use-whatsapp-account';
 
 const STATUS_STYLE: Record<string, { label: string; className: string }> = {
   APPROVED: { label: 'Approved', className: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300' },
@@ -42,8 +44,37 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
-function TemplateRow({ t, bodyText, canManage, onSubmit }: { t: TemplateItem; bodyText: string; canManage: boolean; onSubmit: (t: TemplateItem) => void }) {
+/** Statuses for which the template exists on WhatsApp, so its real text can be read from there. */
+const ON_WHATSAPP = ['APPROVED', 'PENDING', 'REJECTED', 'PAUSED', 'IN_APPEAL', 'DISABLED', 'FLAGGED'];
+const EDITABLE = ['APPROVED', 'REJECTED', 'PAUSED'];
+
+const variablesIn = (text: string) => (text.match(/\{\{\d+\}\}/g) ?? []).sort();
+
+/** Same rules as the server (`checkCustomBody`), shown while typing. */
+function bodyProblem(t: TemplateItem, text: string): string | null {
+  const body = text.trim();
+  if (!body) return 'The message text is empty';
+  const wanted = variablesIn(t.rawBody);
+  if (variablesIn(body).join() !== wanted.join()) {
+    return wanted.length ? `Keep each of these variables exactly once: ${wanted.join(' ')}` : 'This template has no variables — remove the {{…}}';
+  }
+  if (/[{}]/.test(body.replace(/\{\{\d+\}\}/g, ''))) return 'The characters { } are only allowed in the variables';
+  if (/^\{\{\d+\}\}/.test(body) || /\{\{\d+\}\}$/.test(body)) return 'A variable cannot be at the very start or end of the message';
+  if (body.length > 1024) return `Too long: ${body.length} of 1024 characters`;
+  return null;
+}
+
+type EditTarget = { t: TemplateItem; text: string; live: boolean };
+
+function TemplateRow({ t, bodyText, canManage, vendorId, hasAccount, onSubmit, onEdit }: {
+  t: TemplateItem; bodyText: string; canManage: boolean; vendorId?: string; hasAccount: boolean; onSubmit: (t: TemplateItem) => void; onEdit: (e: EditTarget) => void;
+}) {
   const [open, setOpen] = useState(false);
+  const onWhatsApp = ON_WHATSAPP.includes(t.status);
+  // The text on WhatsApp may differ from our standard one (edited here or in WhatsApp Manager) — show the real one.
+  const live = useWhatsAppTemplateText(t.name, vendorId, open && onWhatsApp && canManage && hasAccount);
+  const liveText = live.data?.body;
+  const shownText = liveText || bodyText;
   const st = STATUS_STYLE[t.status] ?? { label: t.status, className: 'bg-zinc-100 text-zinc-700' };
   const header = t.header.type === 'NONE' ? 'None' : t.header.type === 'TEXT' ? `Text — "${t.header.text}"` : `${t.header.type === 'DOCUMENT' ? 'Document (PDF)' : 'Image'} — upload any sample file`;
   return (
@@ -69,8 +100,15 @@ function TemplateRow({ t, bodyText, canManage, onSubmit }: { t: TemplateItem; bo
             <div><dt className="text-muted-foreground">Header</dt><dd>{header}</dd></div>
           </dl>
           <div>
-            <p className="mb-1 text-xs text-muted-foreground">Body (copy exactly — line breaks matter)</p>
-            <pre className="whitespace-pre-wrap rounded-lg bg-accent/40 p-3 text-xs leading-relaxed">{bodyText}</pre>
+            <p className="mb-1 text-xs text-muted-foreground">
+              {liveText ? 'Current text on WhatsApp' : onWhatsApp ? 'Standard text (the text on WhatsApp may differ)' : 'Body (copy exactly — line breaks matter)'}
+            </p>
+            {live.isFetching && !liveText ? (
+              <p className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Reading the text from WhatsApp…</p>
+            ) : (
+              <pre className="whitespace-pre-wrap rounded-lg bg-accent/40 p-3 text-xs leading-relaxed">{shownText}</pre>
+            )}
+            {live.isError && <p className="mt-1 text-[11px] text-destructive" role="alert">{waErrorOf(live.error, 'Could not read the text from WhatsApp')}</p>}
           </div>
           <div>
             <p className="mb-1 text-xs text-muted-foreground">Variables &amp; sample values (Meta asks for a sample of each)</p>
@@ -86,8 +124,18 @@ function TemplateRow({ t, bodyText, canManage, onSubmit }: { t: TemplateItem; bo
                 <Send className="mr-1.5 h-3.5 w-3.5" /> Submit to Meta
               </Button>
             )}
+            {canManage && t.canSubmit && (
+              <Button type="button" variant="outline" size="sm" onClick={() => onEdit({ t, text: bodyText, live: false })}>
+                <Pencil className="mr-1.5 h-3.5 w-3.5" /> Edit text
+              </Button>
+            )}
+            {canManage && EDITABLE.includes(t.status) && live.data?.editable && (
+              <Button type="button" variant="outline" size="sm" onClick={() => onEdit({ t, text: live.data.body, live: true })}>
+                <Pencil className="mr-1.5 h-3.5 w-3.5" /> Edit text
+              </Button>
+            )}
             <CopyButton text={t.finalName} label="Copy name" />
-            <CopyButton text={bodyText} label="Copy body" />
+            <CopyButton text={shownText} label="Copy body" />
           </div>
           {canManage && !t.canSubmit && t.submitBlockedReason && <p className="text-[11px] text-muted-foreground">{t.submitBlockedReason}</p>}
         </div>
@@ -108,6 +156,8 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
   const [nameInput, setNameInput] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ items: TemplateItem[] } | null>(null);
   const [result, setResult] = useState<SubmitTemplatesResult | null>(null);
+  const edit = useEditWhatsAppTemplate(vendorId);
+  const [editing, setEditing] = useState<EditTarget | null>(null);
 
   if (isLoading) {
     return (
@@ -128,6 +178,24 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
   const missing = data.items.filter((i) => i.canSubmit && (includeOptional || i.required));
   const submitSingle = (t: TemplateItem) => { if (!nameError) setConfirm({ items: [t] }); };
   const submitMissing = () => { if (!nameError) setConfirm({ items: missing }); };
+  const editProblem = editing ? bodyProblem(editing.t, editing.text) : null;
+  const editBusy = edit.isPending || submit.isPending;
+  const saveEdit = () => {
+    if (!editing || editProblem) return;
+    const { t, text, live } = editing;
+    if (live) {
+      edit.mutate({ name: t.name, body: text.trim() }, { onSuccess: () => setEditing(null) });
+      return;
+    }
+    // Not on WhatsApp yet: create it with this text. The dialog stays open on failure so the typing is not lost.
+    submit.mutate({ names: [t.name], customBody: text.trim() }, {
+      onSuccess: (r) => {
+        setResult(r);
+        if (r.submitted.length) setEditing(null);
+      },
+    });
+  };
+  const rowProps = { canManage, vendorId, hasAccount: data.hasAccount, onSubmit: submitSingle, onEdit: setEditing };
   const runSubmit = () => {
     if (!confirm) return;
     // Send exactly the list the user just confirmed (not "whatever is missing now").
@@ -150,8 +218,8 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
           </Badge>
         </CardTitle>
         <p className="text-sm text-muted-foreground">
-          WhatsApp only delivers business messages that use templates approved by Meta. Press <b>Submit to Meta</b> to send the templates below for review.
-          {' '}Meta usually answers within minutes to a day; then press <b>Refresh status</b>. Once submitted, the text can only be changed through Meta (an approved template can be edited once a day).
+          WhatsApp only delivers business messages that use templates approved by Meta. Press <b>Submit to Meta</b> to send the templates below for review, or <b>Edit text</b> to change the wording first (the {'{{1}}'} variables stay).
+          {' '}Meta usually answers within minutes to a day; then press <b>Refresh status</b>. An approved or rejected template can be edited here too; it goes back to Meta for review (an approved one at most once a day, 10 times in 30 days).
           (You can still create them by hand in <b>Meta WhatsApp Manager → Message templates</b> with exactly the same name and text.)
           Messages whose template is not approved are skipped (never sent from anyone else&apos;s account).
         </p>
@@ -244,11 +312,11 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
 
         <div className="space-y-2">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Customer messages</p>
-          {customer.map((t) => <TemplateRow key={t.name} t={t} bodyText={bodyOf(t)} canManage={canManage} onSubmit={submitSingle} />)}
+          {customer.map((t) => <TemplateRow key={t.name} t={t} bodyText={bodyOf(t)} {...rowProps} />)}
         </div>
         <div className="space-y-2">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Staff messages (optional)</p>
-          {staff.map((t) => <TemplateRow key={t.name} t={t} bodyText={bodyOf(t)} canManage={canManage} onSubmit={submitSingle} />)}
+          {staff.map((t) => <TemplateRow key={t.name} t={t} bodyText={bodyOf(t)} {...rowProps} />)}
         </div>
 
         {result && (
@@ -285,7 +353,7 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
           <DialogHeader>
             <DialogTitle>Submit {confirm?.items.length ?? 0} template{confirm?.items.length === 1 ? '' : 's'} to Meta?</DialogTitle>
             <DialogDescription>
-              Once submitted the text cannot be edited here; Meta decides within minutes to a day.
+              The text cannot be edited while Meta is reviewing it; Meta decides within minutes to a day.
             </DialogDescription>
             <p className="text-sm" data-testid="confirm-wording">
               Business name in the text: {useName ? <b>{nameValue}</b> : <b>none</b>}
@@ -299,6 +367,42 @@ export function WhatsAppTemplatesCard({ vendorId, canManage }: { vendorId?: stri
             <Button type="button" variant="outline" disabled={submit.isPending} onClick={() => setConfirm(null)}>Cancel</Button>
             <Button type="button" disabled={submit.isPending || !confirm?.items.length} onClick={runSubmit}>
               {submit.isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />} Submit
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!editing} onOpenChange={(o) => { if (!o && !editBusy) setEditing(null); }}>
+        <DialogContent className="max-h-[90vh] max-w-2xl overflow-auto rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>Edit message text — {editing?.t.title}</DialogTitle>
+            <DialogDescription>Change the wording freely. Keep the variables: each one is filled in automatically when the message is sent.</DialogDescription>
+          </DialogHeader>
+          {editing && (
+            <div className="space-y-2">
+              <textarea
+                aria-label="Message text"
+                value={editing.text}
+                onChange={(e) => setEditing({ ...editing, text: e.target.value })}
+                rows={14}
+                disabled={editBusy}
+                className="w-full rounded-lg border border-border/50 bg-accent/30 p-3 font-mono text-xs leading-relaxed"
+              />
+              <ul className="space-y-0.5 text-xs text-muted-foreground">
+                {editing.t.variables.map((v, i) => <li key={i}><span className="font-mono">{`{{${i + 1}}}`}</span> — {v}</li>)}
+              </ul>
+              {editProblem && <p className="text-xs text-destructive" role="alert">{editProblem}</p>}
+              {editing.live && editing.t.status === 'APPROVED' && (
+                <p className="rounded-xl border border-amber-300/60 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
+                  This template is approved and in use. Saving sends it back to Meta for review, and these messages may be <b>skipped until Meta approves</b> the new text. You can edit an approved template only once in 24 hours.
+                </p>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={editBusy} onClick={() => setEditing(null)}>Cancel</Button>
+            <Button type="button" disabled={editBusy || !!editProblem} onClick={saveEdit}>
+              {editBusy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />} {editing?.live ? 'Save & send for review' : 'Submit to Meta'}
             </Button>
           </DialogFooter>
         </DialogContent>

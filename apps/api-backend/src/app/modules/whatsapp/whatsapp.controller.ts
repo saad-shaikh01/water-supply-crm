@@ -3,7 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import type { AuthUser } from '@water-supply-crm/types';
 import { WhatsAppService } from './whatsapp.service';
 import { WhatsAppAccountService } from './whatsapp-account.service';
-import { ConnectWhatsAppAccountDto, EmbeddedSignupDto, LinkWhatsAppAccountDto, SubmitWhatsAppTemplatesDto, UpdateWhatsAppSettingsDto } from './dto/whatsapp-account.dto';
+import { ConnectWhatsAppAccountDto, EditWhatsAppTemplateDto, EmbeddedSignupDto, LinkWhatsAppAccountDto, SubmitWhatsAppTemplatesDto, UpdateWhatsAppSettingsDto } from './dto/whatsapp-account.dto';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { RequireSuperAdmin } from '../../common/decorators/authz-markers.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -103,6 +103,22 @@ export class WhatsAppController {
   submitTemplates(@CurrentUser() user: AuthUser, @Body() dto: SubmitWhatsAppTemplatesDto) {
     return this.accounts.submitVendorTemplates(user.vendorId, user, dto);
   }
+
+  /** The current message text of a template on WhatsApp. */
+  @Get('account/templates/:name/text')
+  @RequirePermissions('whatsapp:manage')
+  templateText(@CurrentUser() user: AuthUser, @Param('name') name: string) {
+    return this.accounts.getTemplateText(user.vendorId, name);
+  }
+
+  /** Change the message text of a template that is already on WhatsApp (goes back into Meta review). */
+  @BlockWhenImpersonating()
+  @Patch('account/templates/:name')
+  @RequirePermissions('whatsapp:manage')
+  @Throttle({ short: { ttl: 5000, limit: 1 }, medium: { ttl: 60000, limit: 5 } })
+  editTemplate(@CurrentUser() user: AuthUser, @Param('name') name: string, @Body() dto: EditWhatsAppTemplateDto) {
+    return this.accounts.editVendorTemplate(user.vendorId, user, name, dto.body);
+  }
 }
 
 /** Platform surface: super admin manages any vendor's sender (and sister brands sharing one). */
@@ -163,6 +179,18 @@ export class VendorWhatsAppAdminController {
   @Throttle({ short: { ttl: 5000, limit: 1 }, medium: { ttl: 60000, limit: 5 } })
   submitTemplates(@CurrentUser() user: AuthUser, @Param('vendorId') vendorId: string, @Body() dto: SubmitWhatsAppTemplatesDto) {
     return this.accounts.submitVendorTemplates(vendorId, user, dto, { isSuperAdmin: true });
+  }
+
+  @Get('templates/:name/text')
+  templateText(@Param('vendorId') vendorId: string, @Param('name') name: string) {
+    return this.accounts.getTemplateText(vendorId, name);
+  }
+
+  @BlockWhenImpersonating()
+  @Patch('templates/:name')
+  @Throttle({ short: { ttl: 5000, limit: 1 }, medium: { ttl: 60000, limit: 5 } })
+  editTemplate(@CurrentUser() user: AuthUser, @Param('vendorId') vendorId: string, @Param('name') name: string, @Body() dto: EditWhatsAppTemplateDto) {
+    return this.accounts.editVendorTemplate(vendorId, user, name, dto.body, { isSuperAdmin: true });
   }
 
   /** Share an existing sender with this vendor (same owner, e.g. sister brands). */

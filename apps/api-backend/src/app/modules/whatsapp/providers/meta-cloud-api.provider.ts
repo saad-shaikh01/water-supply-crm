@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { CreateTemplateResult, ExchangeCodeResult, IWhatsAppProvider, UploadTemplateSampleResult, ListTemplatesResult, SubscribeAppResult, MetaTemplateRecord, PhoneNumberInfoResult, SendResult, WhatsAppCredentials } from './whatsapp-provider.interface';
+import { CreateTemplateResult, EditTemplateResult, FindTemplateResult, ExchangeCodeResult, IWhatsAppProvider, UploadTemplateSampleResult, ListTemplatesResult, SubscribeAppResult, MetaTemplateRecord, PhoneNumberInfoResult, SendResult, WhatsAppCredentials } from './whatsapp-provider.interface';
 import { normalizePhone } from '../phone.util';
 
 const TIMEOUT_MS = 12_000;
@@ -141,6 +141,50 @@ export class MetaCloudApiProvider implements IWhatsAppProvider, OnModuleInit {
         ok: false, status: 0, code: null, subcode: null, alreadyExists: false, permissionDenied: false,
         message: err?.name === 'AbortError' ? 'Timed out reaching WhatsApp' : String(err?.message ?? err).slice(0, 300),
       };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async findTemplate(creds: WhatsAppCredentials, wabaId: string, name: string, language: string): Promise<FindTemplateResult> {
+    const c = this.creds(creds);
+    const params = new URLSearchParams({ name, fields: 'id,name,language,status,components', limit: '200' });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    try {
+      const res = await fetch(`https://graph.facebook.com/${c.apiVersion}/${encodeURIComponent(wabaId)}/message_templates?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${c.accessToken}` },
+        signal: controller.signal,
+      });
+      const body: any = await res.json().catch(() => null);
+      if (!res.ok) return { ok: false, status: res.status, code: body?.error?.code ?? null, message: String(body?.error?.message ?? `HTTP ${res.status}`).slice(0, 300) };
+      // Meta's `name` filter also returns longer names (delivery_receipt → delivery_receipt_lorem): match exactly.
+      const found = (body?.data ?? []).find((t: any) => t.name === name && t.language === language);
+      return { ok: true, template: found ? { id: String(found.id), status: String(found.status ?? 'UNKNOWN'), components: found.components ?? [] } : null };
+    } catch (err: any) {
+      return { ok: false, status: 0, code: null, message: err?.name === 'AbortError' ? 'Timed out reaching WhatsApp' : String(err?.message ?? err).slice(0, 300) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async editTemplate(creds: WhatsAppCredentials, templateId: string, components: Array<Record<string, unknown>>): Promise<EditTemplateResult> {
+    const c = this.creds(creds);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    try {
+      const res = await fetch(`https://graph.facebook.com/${c.apiVersion}/${encodeURIComponent(templateId)}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${c.accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ components }),
+        signal: controller.signal,
+      });
+      const body: any = await res.json().catch(() => null);
+      if (res.ok && body?.success !== false) return { ok: true };
+      const message = String(body?.error?.error_user_msg ?? body?.error?.message ?? `HTTP ${res.status}`).slice(0, 300);
+      return { ok: false, status: res.status, code: body?.error?.code ?? null, message };
+    } catch (err: any) {
+      return { ok: false, status: 0, code: null, message: err?.name === 'AbortError' ? 'Timed out reaching WhatsApp' : String(err?.message ?? err).slice(0, 300) };
     } finally {
       clearTimeout(timer);
     }
