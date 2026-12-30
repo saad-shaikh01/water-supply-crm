@@ -4,6 +4,8 @@ import {
   Card, CardContent, CardHeader, CardTitle, Skeleton,
 } from '@water-supply-crm/ui';
 import { useOperationsAnalytics } from '../hooks/use-analytics';
+import type { GroupParams } from '../api/analytics.api';
+import { HiddenCardsNote } from './group-scope-ui';
 import {
   Fuel, Wrench, Gauge, Route, ShieldAlert, CheckCircle2, Droplets,
   LifeBuoy, Clock, MessageCircleMore, Send, SkipForward,
@@ -36,8 +38,8 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   return <p className="text-xs font-black uppercase tracking-widest text-muted-foreground pt-2">{children}</p>;
 }
 
-export function OperationsTab({ from, to, vanId }: { from: string; to: string; vanId?: string }) {
-  const { data, isLoading } = useOperationsAnalytics(from, to, vanId);
+export function OperationsTab({ from, to, vanId, group }: { from: string; to: string; vanId?: string; group?: GroupParams }) {
+  const { data, isLoading } = useOperationsAnalytics(from, to, vanId, group);
 
   if (isLoading) {
     return (
@@ -63,7 +65,9 @@ export function OperationsTab({ from, to, vanId }: { from: string; to: string; v
 
   return (
     <div className="space-y-4">
-      {/* Fleet */}
+      {/* Fleet and reminders are company-wide: left out of the group view. */}
+      {!d.scoped && (
+        <>
       <SectionTitle>Fleet — Fuel &amp; Maintenance</SectionTitle>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label="Total Fuel Cost" value={fmt(fleet.totalFuelCost)} icon={Fuel} />
@@ -75,8 +79,10 @@ export function OperationsTab({ from, to, vanId }: { from: string; to: string; v
           icon={Gauge}
         />
       </div>
+        </>
+      )}
 
-      {!vanId && (
+      {!d.scoped && !vanId && (
         <Card className="bg-card/40 backdrop-blur-xl border-white/10 rounded-[2rem]">
           <CardHeader>
             <CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">Fleet — Van-wise Efficiency</CardTitle>
@@ -139,12 +145,18 @@ export function OperationsTab({ from, to, vanId }: { from: string; to: string; v
       </div>
 
       {/* WhatsApp Reminders */}
+      {d.scoped ? (
+        <HiddenCardsNote />
+      ) : (
+        <>
       <SectionTitle>WhatsApp Balance Reminders</SectionTitle>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <StatCard label="Batches Sent" value={String(reminders.batches)} icon={MessageCircleMore} />
         <StatCard label="Reminders Sent" value={String(reminders.sent)} icon={Send} />
         <StatCard label="Skipped" value={String(reminders.skipped)} icon={SkipForward} />
       </div>
+        </>
+      )}
     </div>
   );
 }

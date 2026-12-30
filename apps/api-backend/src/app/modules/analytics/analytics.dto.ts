@@ -17,6 +17,20 @@ export class DateRangeDto {
   vanId?: string;
 }
 
+/**
+ * Tabs that support the group filter. Deliberately not @IsUUID: `none` is a valid
+ * value, and a vendor without grouping must have any leftover value ignored, not rejected.
+ */
+export class AnalyticsQueryDto extends DateRangeDto {
+  @IsOptional()
+  @IsString()
+  groupId?: string;
+
+  @IsOptional()
+  @IsString()
+  subGroupId?: string;
+}
+
 /** Profit & Loss tab — one calendar month (YYYY-MM, vendor/PKT). Company-wide by design: no van filter. */
 export class ProfitLossQueryDto {
   @IsOptional()
@@ -79,6 +93,14 @@ export class ProfitLossPaymentsQueryDto extends ProfitLossQueryDto {
   @IsOptional()
   @IsIn(['ALL', 'SHEET', 'CASH', 'BANK_TRANSFER', 'CHEQUE'])
   kind?: string;
+
+  @IsOptional()
+  @IsString()
+  groupId?: string;
+
+  @IsOptional()
+  @IsString()
+  subGroupId?: string;
 
   @IsOptional()
   @Type(() => Number)

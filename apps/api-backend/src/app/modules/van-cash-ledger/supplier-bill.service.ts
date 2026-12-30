@@ -55,7 +55,7 @@ export interface SupplierBillOpeningBalance {
 type CostRow = { productId: string; costPerUnit: number; effectiveFrom: Date; effectiveTo: Date | null };
 
 /** Per-product cost lookup: the ProductCost row applicable on a given delivery date (rows sorted by effectiveFrom asc). */
-function buildCostLookup(rows: CostRow[]) {
+export function buildCostLookup(rows: CostRow[]) {
   const byProduct = new Map<string, CostRow[]>();
   for (const c of rows) {
     const list = byProduct.get(c.productId) ?? [];

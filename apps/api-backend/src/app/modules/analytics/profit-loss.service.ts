@@ -33,6 +33,7 @@ import {
 } from './profit-loss.util';
 import { vendorDateString } from '../../common/helpers/date.util';
 import { SupplierBillService } from '../van-cash-ledger/supplier-bill.service';
+import { resolveGroupScope } from './group-scope';
 
 const TREND_MONTHS = 6;
 const CACHE_TTL_SECONDS = 60;
@@ -632,7 +633,16 @@ export class ProfitLossService {
   // kind: ALL | SHEET (collected on a delivery) | CASH | BANK_TRANSFER | CHEQUE (recorded payments)
   // ────────────────────────────────────────────────────────────────────────
 
-  async getPayments(vendorId: string, monthInput: string | undefined, kind = 'ALL', page = 1, limit = DEFAULT_DETAIL_LIMIT) {
+  async getPayments(
+    vendorId: string,
+    monthInput: string | undefined,
+    kind = 'ALL',
+    page = 1,
+    limit = DEFAULT_DETAIL_LIMIT,
+    groupId?: string,
+    subGroupId?: string,
+  ) {
+    const scope = await resolveGroupScope(this.prisma, vendorId, groupId, subGroupId);
     const month = this.resolveMonth(monthInput);
     const { start, end } = monthRange(month);
     const safePage = Math.max(1, page);
@@ -642,6 +652,7 @@ export class ProfitLossService {
       vendorId,
       type: TransactionType.PAYMENT,
       createdAt: { gte: start, lte: end },
+      ...(scope && { customer: { is: scope.customerWhere } }),
     };
     if (kind === 'SHEET') where.dailySheetItemId = { not: null };
     else if (kind === 'CASH' || kind === 'BANK_TRANSFER' || kind === 'CHEQUE') {

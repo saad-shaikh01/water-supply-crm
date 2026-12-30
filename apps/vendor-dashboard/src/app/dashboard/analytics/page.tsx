@@ -9,6 +9,8 @@ import { DateRangePicker } from '../../../components/shared/date-range-picker';
 import { VanFilter } from '../../../components/shared/filters/van-filter';
 import { useAllVans } from '../../../features/vans/hooks/use-vans';
 import { useFinancialAnalytics, useDeliveryAnalytics, useCustomerAnalytics, useStaffAnalytics } from '../../../features/analytics/hooks/use-analytics';
+import { GroupScopeBanner, useGroupSelection } from '../../../features/analytics/components/group-scope-ui';
+import { GroupFilters } from '../../../features/customer-groups/components/group-filters';
 
 const OverviewTab = dynamic(
   () => import('../../../features/analytics/components/overview-tab').then((m) => m.OverviewTab),
@@ -34,8 +36,8 @@ const OperationsTab = dynamic(
   () => import('../../../features/analytics/components/operations-tab').then((m) => m.OperationsTab),
   { loading: () => <div className="animate-pulse h-96 bg-muted rounded" /> }
 );
-const ProfitLossTab = dynamic(
-  () => import('../../../features/analytics/components/profit-loss-tab').then((m) => m.ProfitLossTab),
+const ProfitLossWithGroups = dynamic(
+  () => import('../../../features/analytics/components/group-profit-loss').then((m) => m.ProfitLossWithGroups),
   { loading: () => <div className="animate-pulse h-96 bg-muted rounded" /> }
 );
 const ExportSection = dynamic(
@@ -69,17 +71,24 @@ function AnalyticsContent() {
     // Intentionally mount-only — see comment above.
   }, []);
 
-  const { data: financialData } = useFinancialAnalytics(from, to, vanId);
-  const { data: deliveriesData } = useDeliveryAnalytics(from, to, vanId);
-  const { data: customersData } = useCustomerAnalytics(from, to, vanId);
-  const { data: staffData } = useStaffAnalytics(from, to, vanId);
+  const selection = useGroupSelection();
+  const group = selection.params;
+
+  const { data: financialData } = useFinancialAnalytics(from, to, vanId, group);
+  const { data: deliveriesData } = useDeliveryAnalytics(from, to, vanId, group);
+  const { data: customersData } = useCustomerAnalytics(from, to, vanId, group);
+  const { data: staffData } = useStaffAnalytics(from, to, vanId, group);
 
   // Confirms which van is being viewed right in the page header — the
   // dropdown alone is easy to miss once you're scrolled down a tab.
   const { data: vansData } = useAllVans();
   const selectedVanPlate = vanId ? (vansData?.data ?? []).find((v: any) => v.id === vanId)?.plateNumber : undefined;
-  const headerDescription = selectedVanPlate
-    ? `Showing data for Van ${selectedVanPlate} only`
+  const scopeNames = [
+    selectedVanPlate && `Van ${selectedVanPlate}`,
+    selection.label && `group ${selection.label}`,
+  ].filter(Boolean);
+  const headerDescription = scopeNames.length
+    ? `Showing data for ${scopeNames.join(', ')} only`
     : 'In-depth insights into revenue, deliveries, customers and staff';
 
   return (
@@ -94,6 +103,9 @@ function AnalyticsContent() {
             <div className="flex-1 min-w-0">
               <VanFilter />
             </div>
+            {selection.available && (
+              <GroupFilters allowNoSubGroup options={selection.groups} itemClassName="flex-1 min-w-0" />
+            )}
             <div className="flex-1 min-w-0">
               <DateRangePicker className="w-full sm:w-auto sm:min-w-64" />
             </div>
@@ -107,8 +119,18 @@ function AnalyticsContent() {
             staffData={staffData}
             from={from}
             to={to}
+            groupLabel={selection.label}
           />
         </>
+      )}
+
+      {selection.label && (
+        <GroupScopeBanner
+          label={selection.label}
+          profitLoss={activeTab === 'profit-loss'}
+          empty={activeTab !== 'profit-loss' && (deliveriesData as any)?.scoped && (deliveriesData as any).summary?.total === 0}
+          onClear={selection.clear}
+        />
       )}
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0 [&_.grid]:min-w-0 [&_.grid>*]:min-w-0">
@@ -139,25 +161,25 @@ function AnalyticsContent() {
         </div>
 
         <TabsContent value="overview" className="mt-4">
-          <OverviewTab from={from} to={to} vanId={vanId} onNavigate={setActiveTab} />
+          <OverviewTab from={from} to={to} vanId={vanId} group={group} onNavigate={setActiveTab} />
         </TabsContent>
         <TabsContent value="financial" className="mt-4">
-          <FinancialTab from={from} to={to} vanId={vanId} />
+          <FinancialTab from={from} to={to} vanId={vanId} group={group} />
         </TabsContent>
         <TabsContent value="deliveries" className="mt-4">
-          <DeliveriesTab from={from} to={to} vanId={vanId} />
+          <DeliveriesTab from={from} to={to} vanId={vanId} group={group} />
         </TabsContent>
         <TabsContent value="customers" className="mt-4">
-          <CustomersTab from={from} to={to} vanId={vanId} />
+          <CustomersTab from={from} to={to} vanId={vanId} group={group} />
         </TabsContent>
         <TabsContent value="staff" className="mt-4">
-          <StaffTab from={from} to={to} vanId={vanId} />
+          <StaffTab from={from} to={to} vanId={vanId} group={group} />
         </TabsContent>
         <TabsContent value="operations" className="mt-4">
-          <OperationsTab from={from} to={to} vanId={vanId} />
+          <OperationsTab from={from} to={to} vanId={vanId} group={group} />
         </TabsContent>
         <TabsContent value="profit-loss" className="mt-4">
-          <ProfitLossTab />
+          <ProfitLossWithGroups selection={selection} />
         </TabsContent>
       </Tabs>
     </div>

@@ -13,6 +13,7 @@ import {
   dailySheetItemModifiedOrWhere,
   SHEET_CASH_RELOAD_INCLUDE,
 } from '../daily-sheet/sheet-cash.util';
+import { getGroupOptions, resolveGroupScope } from './group-scope';
 import { VanCashLedgerService } from '../van-cash-ledger/van-cash-ledger.service';
 
 // Customer deactivation actions the generic AuditLog records (see
@@ -55,10 +56,16 @@ export class AnalyticsService {
     private vanCashLedger: VanCashLedgerService,
   ) {}
 
-  async getFinancial(vendorId: string, from?: string, to?: string, vanId?: string) {
+  getGroupOptions(vendorId: string) {
+    return getGroupOptions(this.prisma, vendorId);
+  }
+
+  async getFinancial(vendorId: string, from?: string, to?: string, vanId?: string, groupId?: string, subGroupId?: string) {
+    // `null` unless a valid group is selected — every `scope &&` below then adds nothing.
+    const scope = await resolveGroupScope(this.prisma, vendorId, groupId, subGroupId);
     const cacheKey = this.cache.vendorKey(
       vendorId,
-      `${CACHE_KEYS.DASHBOARD}:analytics:financial:${from ?? ''}:${to ?? ''}:${vanId ?? ''}`,
+      `${CACHE_KEYS.DASHBOARD}:analytics:financial:${from ?? ''}:${to ?? ''}:${vanId ?? ''}${scope?.cacheKey ?? ''}`,
     );
     const cached = await this.cache.get<any>(cacheKey);
     if (cached) return cached;
@@ -72,6 +79,10 @@ export class AnalyticsService {
     // delivery-schedule assignment when a van filter is active. Best-effort:
     // a customer switching vans mid-period isn't reflected retroactively.
     const customerVanScope = vanId ? { deliverySchedules: { some: { vanId } } } : {};
+    const customerScope = { ...customerVanScope, ...scope?.customerWhere };
+    // In a group view, company-wide figures (expenses, sheet cash, payroll, ...)
+    // cannot be split by group: they are not queried and are returned as null.
+    const unlessScoped = <T>(run: () => PromiseLike<T[]>): PromiseLike<T[]> => (scope ? Promise.resolve([]) : run());
 
     const [transactions, expenses, sheets, customers, deliveryItems] = await Promise.all([
       this.prisma.transaction.findMany({
@@ -83,17 +94,18 @@ export class AnalyticsService {
           // (createdAt is the DB insert time, which can lag the actual delivery
           // date when a sheet is entered late).
           ...(sheetScope && { dailySheet: sheetScope }),
+          ...(scope && { customer: { is: scope.customerWhere } }),
         },
         select: {
           amount: true,
           createdAt: true,
           customerId: true,
           customer: { select: { paymentType: true } },
-          dailySheet: { select: { date: true } },
+          dailySheet: { select: { date: true, ...(scope && { vanId: true, van: { select: { plateNumber: true } } }) } },
         },
         orderBy: { createdAt: 'asc' },
       }),
-      this.prisma.expense.findMany({
+      unlessScoped(() => this.prisma.expense.findMany({
         where: {
           vendorId,
           ...(dateFilter && { date: dateFilter }),
@@ -101,8 +113,8 @@ export class AnalyticsService {
         },
         select: { amount: true, category: true, date: true },
         orderBy: { date: 'asc' },
-      }),
-      this.prisma.dailySheet.findMany({
+      })),
+      unlessScoped(() => this.prisma.dailySheet.findMany({
         where: {
           vendorId,
           ...(dateFilter && { date: dateFilter }),
@@ -118,9 +130,9 @@ export class AnalyticsService {
           van: { select: { id: true, plateNumber: true } },
           kind: true,
         },
-      }),
+      })),
       this.prisma.customer.aggregate({
-        where: { vendorId, ...customerVanScope },
+        where: { vendorId, ...customerScope },
         _sum: { financialBalance: true },
       }),
       this.prisma.dailySheetItem.findMany({
@@ -132,6 +144,7 @@ export class AnalyticsService {
             vendorId,
             ...sheetScope,
           },
+          ...(scope && { customer: scope.customerWhere }),
         },
         select: {
           cashCollected: true,
@@ -144,7 +157,7 @@ export class AnalyticsService {
           // §3/D5) — the sheet's business date, NOT deliveredAt/createdAt, for
           // consistency with how revenue-by-day/revenue-by-product already
           // bucket by DailySheet.date elsewhere in this function.
-          dailySheet: { select: { date: true } },
+          dailySheet: { select: { date: true, ...(scope && { vanId: true, van: { select: { plateNumber: true } } }) } },
         },
       }),
     ]);
@@ -156,24 +169,24 @@ export class AnalyticsService {
     // the live VOIDED-excluding recompute for them. Untouched sheets keep their
     // frozen columns so historical numbers stay byte-identical.
     const [modItems, modLoads, modExpenseSheets] = await Promise.all([
-      this.prisma.dailySheetItem.findMany({
+      unlessScoped(() => this.prisma.dailySheetItem.findMany({
         where: {
           dailySheet: { vendorId, ...sheetScope, isClosed: true },
           OR: dailySheetItemModifiedOrWhere as any,
         },
         select: { dailySheetId: true },
-      }),
-      this.prisma.dailySheetLoad.findMany({
+      })),
+      unlessScoped(() => this.prisma.dailySheetLoad.findMany({
         where: {
           dailySheet: { vendorId, ...sheetScope, isClosed: true },
           editCount: { gt: 0 },
         },
         select: { dailySheetId: true },
-      }),
+      })),
       // Post-Close Expense / Crew Cash Correction — closed sheets whose expense
       // or synced crew-cash rows were corrected after close (marker column
       // bumped each time).
-      this.prisma.dailySheet.findMany({
+      unlessScoped(() => this.prisma.dailySheet.findMany({
         where: {
           vendorId,
           ...(dateFilter && { date: dateFilter }),
@@ -185,7 +198,7 @@ export class AnalyticsService {
           ],
         },
         select: { id: true },
-      }),
+      })),
     ]);
     const modifiedSheetIds = new Set<string>([
       ...modItems.map((r) => r.dailySheetId),
@@ -214,26 +227,26 @@ export class AnalyticsService {
     // Office Cash Ledger's live snapshot (available balance is intentionally
     // NOT date-scoped — "how much cash is in the office right now").
     const [vanExpenseRows, vanCrewCashRows, officeCashStats] = await Promise.all([
-      this.prisma.expense.findMany({
+      unlessScoped(() => this.prisma.expense.findMany({
         where: {
           vendorId,
           vanId: vanId ?? { not: null },
           ...(dateFilter && { date: dateFilter }),
         },
         select: { vanId: true, amount: true },
-      }),
-      this.prisma.crewCashDistribution.findMany({
+      })),
+      unlessScoped(() => this.prisma.crewCashDistribution.findMany({
         where: {
           vendorId,
           ...(dateFilter && { date: dateFilter }),
           ...(vanId && { dailySheet: { vanId } }),
         },
         select: { amount: true, dailySheet: { select: { vanId: true } } },
-      }),
+      })),
       // vanId here narrows this to that ONE van's own running cash balance
       // (opening + its handovers - its cash-out), not the vendor-wide office
       // pool — see the `officeCash` result comment below.
-      this.vanCashLedger.getStats(vendorId, { from, to, vanId } as any),
+      scope ? null : this.vanCashLedger.getStats(vendorId, { from, to, vanId } as any),
     ]);
     const expenseByVanMap = groupSum(vanExpenseRows, (r) => r.vanId as string, (r) => r.amount);
     const crewCashByVanMap = groupSum(vanCrewCashRows, (r) => r.dailySheet.vanId, (r) => r.amount);
@@ -267,8 +280,8 @@ export class AnalyticsService {
     // Customers tab's Force-Deactivate write-offs: this is operational
     // (driver/route) shrinkage, not a specific customer's bad debt.
     const [payrollAgg, discrepancyRows] = await Promise.all([
-      this.prisma.payrollEntry.aggregate({ where: payrollWhere, _sum: { finalPayable: true } }),
-      this.prisma.sheetDiscrepancyCase.findMany({
+      scope ? null : this.prisma.payrollEntry.aggregate({ where: payrollWhere, _sum: { finalPayable: true } }),
+      unlessScoped(() => this.prisma.sheetDiscrepancyCase.findMany({
         where: {
           vendorId,
           resolutionType: DiscrepancyResolutionType.COMPANY_LOSS,
@@ -284,9 +297,9 @@ export class AnalyticsService {
           dailySheet: { select: { van: { select: { plateNumber: true } } } },
         },
         orderBy: { resolvedAt: 'desc' },
-      }),
+      })),
     ]);
-    const payrollCost = round2(payrollAgg._sum.finalPayable ?? 0);
+    const payrollCost = round2(payrollAgg?._sum.finalPayable ?? 0);
     const discrepancyWriteOffTotal = round2(discrepancyRows.reduce((s, r) => s + (r.resolutionAmount ?? 0), 0));
     const discrepancyDetails = discrepancyRows.slice(0, 25).map((r) => ({
       id: r.id,
@@ -319,16 +332,17 @@ export class AnalyticsService {
             vendorId,
             type: TransactionType.DELIVERY,
             dailySheet: { date: prevDateFilter, ...(vanId && { vanId }) },
+            ...(scope && { customer: { is: scope.customerWhere } }),
           },
           _sum: { amount: true },
         }),
-        this.prisma.expense.aggregate({
+        scope ? null : this.prisma.expense.aggregate({
           where: { vendorId, date: prevDateFilter, ...(vanId && { vanId }) },
           _sum: { amount: true },
         }),
       ]);
       const previousRevenue = prevRevAgg._sum.amount ?? 0;
-      const previousProfit = previousRevenue - (prevExpAgg._sum.amount ?? 0);
+      const previousProfit = previousRevenue - (prevExpAgg?._sum.amount ?? 0);
       // revenueChangePct/profitChangePct are filled in below once totalRevenue
       // and totalExpenses are computed (this block runs before that section).
       momGrowth = { previousRevenue, previousProfit, revenueChangePct: null, profitChangePct: null };
@@ -670,28 +684,28 @@ export class AnalyticsService {
     // for the same trade-off) is a materialized running-balance rollup
     // updated incrementally on each new delivery/payment, not a bigger scan.
     const [allTimeDeliveryItems, allTimeCostRows, allTimeCapCostRows, plantPaidAgg, capPaidAgg] = await Promise.all([
-      this.prisma.dailySheetItem.findMany({
+      unlessScoped(() => this.prisma.dailySheetItem.findMany({
         where: {
           status: { not: 'VOIDED' },
           filledDropped: { gt: 0 },
           dailySheet: { vendorId },
         },
         select: { productId: true, filledDropped: true, dailySheet: { select: { date: true } } },
-      }),
+      })),
       // `kind: BOTTLE` explicit (2026-09-22) — without it this would now pull
       // CAP rows into the same lookup once caps got their own ProductCost
       // rows, silently corrupting Plant Balance with the wrong per-product
       // rate on whichever kind happened to sort as "applicable".
-      this.prisma.productCost.findMany({
+      unlessScoped(() => this.prisma.productCost.findMany({
         where: { vendorId, kind: ProductCostKind.BOTTLE, voidedAt: null },
         orderBy: { effectiveFrom: 'asc' },
-      }),
+      })),
       // Mirrors the query above, scoped to CAP — feeds `capBalance` below.
-      this.prisma.productCost.findMany({
+      unlessScoped(() => this.prisma.productCost.findMany({
         where: { vendorId, kind: ProductCostKind.CAP, voidedAt: null },
         orderBy: { effectiveFrom: 'asc' },
-      }),
-      this.prisma.expense.aggregate({
+      })),
+      scope ? null : this.prisma.expense.aggregate({
         where: {
           vendorId,
           category: { in: [ExpenseCategory.BOTTLE_PURCHASED, ExpenseCategory.BOTTLE_REFILL_PAYMENT] },
@@ -702,7 +716,7 @@ export class AnalyticsService {
       // for separately from the plant, under their own existing expense
       // category (CAPS_PURCHASED, added 2026-09-07, previously unused by any
       // reconciliation view).
-      this.prisma.expense.aggregate({
+      scope ? null : this.prisma.expense.aggregate({
         where: { vendorId, category: ExpenseCategory.CAPS_PURCHASED },
         _sum: { amount: true },
       }),
@@ -739,8 +753,8 @@ export class AnalyticsService {
     }
     totalCogsAllTime = round2(totalCogsAllTime);
     totalCapCogsAllTime = round2(totalCapCogsAllTime);
-    const totalPaidAllTime = round2(plantPaidAgg._sum.amount ?? 0);
-    const totalCapPaidAllTime = round2(capPaidAgg._sum.amount ?? 0);
+    const totalPaidAllTime = round2(plantPaidAgg?._sum.amount ?? 0);
+    const totalCapPaidAllTime = round2(capPaidAgg?._sum.amount ?? 0);
     const plantBalance = {
       totalCogs: totalCogsAllTime,
       totalPaid: totalPaidAllTime,
@@ -761,7 +775,7 @@ export class AnalyticsService {
     // revenue. `held*` is live (like outstandingBalance); `period` is the money
     // movement inside the selected range (VOIDED originals and their reversal
     // entries are both excluded, so a void nets to nothing).
-    const depositCustomerScope = Object.keys(customerVanScope).length ? { customer: customerVanScope } : {};
+    const depositCustomerScope = Object.keys(customerScope).length ? { customer: customerScope } : {};
     const [depositsHeld, depositPeriodMoves] = await Promise.all([
       this.prisma.customerDeposit.groupBy({
         by: ['type'],
@@ -841,7 +855,7 @@ export class AnalyticsService {
       // When `vanId` is set this is that ONE van's own cash-in-hand (not yet
       // handed to office), not the vendor-wide office pool — `scope` tells the
       // frontend which label to show.
-      officeCash: {
+      officeCash: officeCashStats && {
         scope: vanId ? ('VAN' as const) : ('OFFICE' as const),
         available: officeCashStats.availableBalance,
         periodExpense: officeCashStats.totalExpense,
@@ -860,14 +874,56 @@ export class AnalyticsService {
       vanId: vanId ?? null,
     };
 
-    await this.cache.set(cacheKey, result, 120);
-    return result;
+    let response: any = result;
+    if (scope) {
+      // Per van, only what comes from this group's own stops: sale and the cash taken on delivery.
+      const byVan = new Map<string, { vanId: string; plateNumber: string; sale: number; cashCollected: number }>();
+      const vanRow = (id: string, plate?: string) => {
+        const row = byVan.get(id) ?? { vanId: id, plateNumber: plate ?? 'Unknown', sale: 0, cashCollected: 0 };
+        byVan.set(id, row);
+        return row;
+      };
+      for (const t of transactions as any[]) {
+        if (t.dailySheet) vanRow(t.dailySheet.vanId, t.dailySheet.van?.plateNumber).sale += t.amount ?? 0;
+      }
+      for (const item of deliveryItems as any[]) {
+        if (item.cashCollected) vanRow(item.dailySheet.vanId, item.dailySheet.van?.plateNumber).cashCollected += item.cashCollected;
+      }
+      const billed = cashByPaymentType.CASH.expected;
+      response = {
+        ...result,
+        scoped: true,
+        expenses: null,
+        profit: null,
+        profitMargin: null,
+        payrollCost: null,
+        netProfit: null,
+        netProfitMargin: null,
+        discrepancyWriteOff: null,
+        plantBalance: null,
+        capBalance: null,
+        walkInCash: null,
+        officeCash: null,
+        revenueByRoute: null,
+        collectionRate: null,
+        // Cash taken at the door from CASH customers ÷ what they were billed.
+        onDeliveryCollectionRate: billed > 0 ? Math.round((cashByPaymentType.CASH.collected / billed) * 100) : null,
+        cashByVan: Array.from(byVan.values())
+          .map((v) => ({ ...v, sale: round2(v.sale), cashCollected: round2(v.cashCollected) }))
+          .sort((a, b) => b.sale - a.sale),
+        momGrowth: momGrowth && { ...momGrowth, previousProfit: null, profitChangePct: null },
+      };
+    }
+
+    await this.cache.set(cacheKey, response, 120);
+    return response;
   }
 
-  async getDeliveries(vendorId: string, from?: string, to?: string, vanId?: string) {
+  async getDeliveries(vendorId: string, from?: string, to?: string, vanId?: string, groupId?: string, subGroupId?: string) {
+    const scope = await resolveGroupScope(this.prisma, vendorId, groupId, subGroupId);
     const cacheKey = this.cache.vendorKey(
       vendorId,
-      `${CACHE_KEYS.DASHBOARD}:analytics:deliveries:${from ?? ''}:${to ?? ''}:${vanId ?? ''}`,
+      `${CACHE_KEYS.DASHBOARD}:analytics:deliveries:${from ?? ''}:${to ?? ''}:${vanId ?? ''}${scope?.cacheKey ?? ''}`,
     );
     const cached = await this.cache.get<any>(cacheKey);
     if (cached) return cached;
@@ -885,6 +941,7 @@ export class AnalyticsService {
             ...(dateFilter && { date: dateFilter }),
             ...(vanId && { vanId }),
           },
+          ...(scope && { customer: scope.customerWhere }),
         },
         select: {
           status: true,
@@ -905,7 +962,10 @@ export class AnalyticsService {
         where: {
           vendorId,
           status: { in: ['OPEN', 'PLANNED', 'IN_RETRY'] },
-          ...(vanId && { dailySheetItem: { dailySheet: { vanId } } }),
+          // Van and group both live under dailySheetItem — merged so neither overwrites the other.
+          ...((vanId || scope) && {
+            dailySheetItem: { ...(vanId && { dailySheet: { vanId } }), ...(scope && { customer: scope.customerWhere }) },
+          }),
         },
         select: { createdAt: true, status: true },
       }),
@@ -914,7 +974,9 @@ export class AnalyticsService {
           vendorId,
           status: 'RESOLVED',
           ...(dateFilter && { resolvedAt: dateFilter }),
-          ...(vanId && { dailySheetItem: { dailySheet: { vanId } } }),
+          ...((vanId || scope) && {
+            dailySheetItem: { ...(vanId && { dailySheet: { vanId } }), ...(scope && { customer: scope.customerWhere }) },
+          }),
         },
         select: { resolution: true },
       }),
@@ -927,7 +989,7 @@ export class AnalyticsService {
     // below, which IS period-scoped). Scoped to the van's currently-scheduled
     // customers when `vanId` is set (best-effort — see getCustomers comment).
     const bottlesOutstandingAgg = await this.prisma.bottleWallet.aggregate({
-      where: { customer: { vendorId, ...(vanId && { deliverySchedules: { some: { vanId } } }) } },
+      where: { customer: { vendorId, ...(vanId && { deliverySchedules: { some: { vanId } } }), ...scope?.customerWhere } },
       _sum: { balance: true },
     });
     const bottlesOutstanding = bottlesOutstandingAgg._sum.balance ?? 0;
@@ -1057,16 +1119,18 @@ export class AnalyticsService {
         // Live, not period-scoped — see query comment above.
         outstandingWithCustomers: bottlesOutstanding,
       },
+      ...(scope && { scoped: true }),
     };
 
     await this.cache.set(cacheKey, result, 120);
     return result;
   }
 
-  async getCustomers(vendorId: string, from?: string, to?: string, vanId?: string) {
+  async getCustomers(vendorId: string, from?: string, to?: string, vanId?: string, groupId?: string, subGroupId?: string) {
+    const scope = await resolveGroupScope(this.prisma, vendorId, groupId, subGroupId);
     const cacheKey = this.cache.vendorKey(
       vendorId,
-      `${CACHE_KEYS.DASHBOARD}:analytics:customers:${from ?? ''}:${to ?? ''}:${vanId ?? ''}`,
+      `${CACHE_KEYS.DASHBOARD}:analytics:customers:${from ?? ''}:${to ?? ''}:${vanId ?? ''}${scope?.cacheKey ?? ''}`,
     );
     const cached = await this.cache.get<any>(cacheKey);
     if (cached) return cached;
@@ -1077,17 +1141,20 @@ export class AnalyticsService {
     // a customer switching vans mid-period isn't reflected retroactively, and
     // this covers every summary/growth figure below since `allCustomers` is
     // the shared base for all of them).
-    const customerVanScope = vanId ? { deliverySchedules: { some: { vanId } } } : {};
+    const customerScope = {
+      ...(vanId && { deliverySchedules: { some: { vanId } } }),
+      ...scope?.customerWhere,
+    };
 
     const [allCustomers, newCustomers, topByRevenue, highestBalances] = await Promise.all([
       this.prisma.customer.findMany({
-        where: { vendorId, ...customerVanScope },
+        where: { vendorId, ...customerScope },
         select: { id: true, isActive: true, paymentType: true, createdAt: true },
       }),
       this.prisma.customer.count({
         where: {
           vendorId,
-          ...customerVanScope,
+          ...customerScope,
           ...(dateFilter && { createdAt: dateFilter }),
         },
       }),
@@ -1101,13 +1168,14 @@ export class AnalyticsService {
           ...((dateFilter || vanId) && {
             dailySheet: { ...(dateFilter && { date: dateFilter }), ...(vanId && { vanId }) },
           }),
+          ...(scope && { customer: { is: scope.customerWhere } }),
         },
         _sum: { amount: true },
         orderBy: { _sum: { amount: 'desc' } },
         take: 10,
       }),
       this.prisma.customer.findMany({
-        where: { vendorId, financialBalance: { gt: 0 }, ...customerVanScope },
+        where: { vendorId, financialBalance: { gt: 0 }, ...customerScope },
         select: { id: true, name: true, customerCode: true, financialBalance: true },
         orderBy: { financialBalance: 'desc' },
         take: 10,
@@ -1119,14 +1187,14 @@ export class AnalyticsService {
     // doc comment at the top of the file). AuditLog carries no van relation,
     // so when van-scoped this narrows to `allCustomers`' own ids (already
     // scoped above) instead.
-    const vanCustomerIds = vanId ? allCustomers.map((c) => c.id) : null;
+    const scopedCustomerIds = vanId || scope ? allCustomers.map((c) => c.id) : null;
     const deactivatedThisPeriod = await this.prisma.auditLog.count({
       where: {
         vendorId,
         entity: 'Customer',
         action: { in: CUSTOMER_DEACTIVATION_ACTIONS },
         ...(dateFilter && { createdAt: dateFilter }),
-        ...(vanCustomerIds && { entityId: { in: vanCustomerIds } }),
+        ...(scopedCustomerIds && { entityId: { in: scopedCustomerIds } }),
       },
     });
 
@@ -1156,7 +1224,7 @@ export class AnalyticsService {
           { adjustment: { is: { kind: 'WRITE_OFF', status: 'POSTED' } } },
         ],
         ...(dateFilter && { createdAt: dateFilter }),
-        ...(vanCustomerIds && { customerId: { in: vanCustomerIds } }),
+        ...(scopedCustomerIds && { customerId: { in: scopedCustomerIds } }),
       },
       select: {
         id: true,
@@ -1249,16 +1317,18 @@ export class AnalyticsService {
       topByRevenue: topByRevenueEnriched,
       highestBalances,
       companyLosses,
+      ...(scope && { scoped: true }),
     };
 
     await this.cache.set(cacheKey, result, 120);
     return result;
   }
 
-  async getStaff(vendorId: string, from?: string, to?: string, vanId?: string) {
+  async getStaff(vendorId: string, from?: string, to?: string, vanId?: string, groupId?: string, subGroupId?: string) {
+    const scope = await resolveGroupScope(this.prisma, vendorId, groupId, subGroupId);
     const cacheKey = this.cache.vendorKey(
       vendorId,
-      `${CACHE_KEYS.DASHBOARD}:analytics:staff:${from ?? ''}:${to ?? ''}:${vanId ?? ''}`,
+      `${CACHE_KEYS.DASHBOARD}:analytics:staff:${from ?? ''}:${to ?? ''}:${vanId ?? ''}${scope?.cacheKey ?? ''}`,
     );
     const cached = await this.cache.get<any>(cacheKey);
     if (cached) return cached;
@@ -1276,7 +1346,7 @@ export class AnalyticsService {
         items: {
           // Voided items don't count toward a driver's delivery total,
           // completion rate or cash collected.
-          where: { status: { not: 'VOIDED' } },
+          where: { status: { not: 'VOIDED' }, ...(scope && { customer: scope.customerWhere }) },
           select: { status: true, filledDropped: true, cashCollected: true },
         },
       },
@@ -1294,7 +1364,8 @@ export class AnalyticsService {
     // crew role (driver/salesman/loader), not just drivers, so it's fetched
     // and summarized independently of the driver-only `staff`/`sheets` above
     // rather than trying to force it onto that shape.
-    const attendanceRows = await this.prisma.staffAttendance.findMany({
+    // Attendance has no customer, so it cannot be split by group.
+    const attendanceRows = scope ? [] : await this.prisma.staffAttendance.findMany({
       where: {
         vendorId,
         ...(dateFilter && { date: dateFilter }),
@@ -1385,10 +1456,13 @@ export class AnalyticsService {
     });
 
     staff.sort((a, b) => b.completionRate - a.completionRate);
+    // In a group view, drivers who never served the group are left out.
+    const listed = scope ? staff.filter((s) => s.deliveries > 0) : staff;
     const result = {
-      staff,
-      leaderboard: staff,
-      attendance: { byStaff: attendanceByStaff, summary: { ...attendanceSummary, overallAttendanceRate } },
+      staff: listed,
+      leaderboard: listed,
+      attendance: scope ? null : { byStaff: attendanceByStaff, summary: { ...attendanceSummary, overallAttendanceRate } },
+      ...(scope && { scoped: true }),
     };
 
     await this.cache.set(cacheKey, result, 120);
@@ -1400,21 +1474,25 @@ export class AnalyticsService {
    * previously had zero presence in Analytics: Fleet cost/efficiency, Damage
    * Cases, Customer Support Tickets, and WhatsApp Balance Reminders.
    */
-  async getOperations(vendorId: string, from?: string, to?: string, vanId?: string) {
+  async getOperations(vendorId: string, from?: string, to?: string, vanId?: string, groupId?: string, subGroupId?: string) {
+    const scope = await resolveGroupScope(this.prisma, vendorId, groupId, subGroupId);
     const cacheKey = this.cache.vendorKey(
       vendorId,
-      `${CACHE_KEYS.DASHBOARD}:analytics:operations:${from ?? ''}:${to ?? ''}:${vanId ?? ''}`,
+      `${CACHE_KEYS.DASHBOARD}:analytics:operations:${from ?? ''}:${to ?? ''}:${vanId ?? ''}${scope?.cacheKey ?? ''}`,
     );
     const cached = await this.cache.get<any>(cacheKey);
     if (cached) return cached;
 
     const dateFilter = buildDateFilter(from, to);
 
+    // Fleet and reminder batches have no customer: not queried in a group view.
+    const unlessScoped = <T>(run: () => PromiseLike<T[]>): PromiseLike<T[]> => (scope ? Promise.resolve([]) : run());
+
     const [vans, fuelLogs, checks, maintenanceAgg, damageCases, tickets, reminderLogs] = await Promise.all([
-      this.prisma.van.findMany({ where: { vendorId }, select: { id: true, plateNumber: true } }),
+      unlessScoped(() => this.prisma.van.findMany({ where: { vendorId }, select: { id: true, plateNumber: true } })),
       // FuelLog.vehicleId, not vanId — attributed to a van via its sheet
       // (dailySheet.vanId) or, when logged off-sheet, the vehicle's usual van.
-      this.prisma.fuelLog.findMany({
+      unlessScoped(() => this.prisma.fuelLog.findMany({
         where: { vendorId, ...(dateFilter && { date: dateFilter }) },
         select: {
           amountPaid: true,
@@ -1422,19 +1500,19 @@ export class AnalyticsService {
           dailySheet: { select: { vanId: true } },
           vehicle: { select: { usualVanId: true } },
         },
-      }),
+      })),
       // Distance per van — same START/END odometer pairing as
       // vehicle-check.service.ts's per-vehicle history, aggregated by van
       // instead of by vehicle.
-      this.prisma.vehicleDailyCheck.findMany({
+      unlessScoped(() => this.prisma.vehicleDailyCheck.findMany({
         where: {
           vendorId,
           ...(vanId && { vanId }),
           dailySheet: { ...(dateFilter && { date: dateFilter }) },
         },
         select: { vanId: true, dailySheetId: true, checkType: true, odometerReading: true },
-      }),
-      this.prisma.expense.aggregate({
+      })),
+      scope ? null : this.prisma.expense.aggregate({
         where: {
           vendorId,
           category: ExpenseCategory.VEHICLE_MAINTENANCE,
@@ -1451,18 +1529,19 @@ export class AnalyticsService {
           vendorId,
           ...(dateFilter && { createdAt: dateFilter }),
           ...(vanId && { dailySheetItem: { dailySheet: { vanId } } }),
+          ...(scope && { customer: scope.customerWhere }),
         },
         select: { status: true, chargeAmount: true, bottleCount: true },
       }),
-      // Customer support tickets aren't van-attributable — always vendor-wide.
+      // Customer support tickets aren't van-attributable — no van filter here.
       this.prisma.customerTicket.findMany({
-        where: { vendorId, ...(dateFilter && { createdAt: dateFilter }) },
+        where: { vendorId, ...(dateFilter && { createdAt: dateFilter }), ...(scope && { customer: scope.customerWhere }) },
         select: { status: true, createdAt: true, resolvedAt: true },
       }),
-      this.prisma.reminderSendLog.findMany({
+      unlessScoped(() => this.prisma.reminderSendLog.findMany({
         where: { vendorId, ...(dateFilter && { createdAt: dateFilter }), ...(vanId && { vanId }) },
         select: { sent: true, skipped: true },
-      }),
+      })),
     ]);
 
     const vanPlateMap = new Map(vans.map((v) => [v.id, v.plateNumber]));
@@ -1513,7 +1592,7 @@ export class AnalyticsService {
     const unassignedFuelCost = fuelByVanMap.get('unassigned')?.cost ?? 0;
     const totalFuelCost = round2(fleetByVan.reduce((s, v) => s + v.fuelCost, 0) + unassignedFuelCost);
     const totalDistanceKm = fleetByVan.reduce((s, v) => s + v.distanceKm, 0);
-    const totalMaintenanceCost = round2(maintenanceAgg._sum.amount ?? 0);
+    const totalMaintenanceCost = round2(maintenanceAgg?._sum.amount ?? 0);
 
     const fleet = {
       totalFuelCost,
@@ -1560,7 +1639,9 @@ export class AnalyticsService {
       skipped: reminderLogs.reduce((s, r) => s + r.skipped, 0),
     };
 
-    const result = { fleet, damage, supportTickets, reminders };
+    const result = scope
+      ? { fleet: null, damage, supportTickets, reminders: null, scoped: true }
+      : { fleet, damage, supportTickets, reminders };
 
     await this.cache.set(cacheKey, result, 120);
     return result;

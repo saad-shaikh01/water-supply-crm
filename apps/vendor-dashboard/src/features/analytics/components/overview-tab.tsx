@@ -11,6 +11,9 @@ import { useTheme } from 'next-themes';
 import {
   useFinancialAnalytics, useDeliveryAnalytics, useCustomerAnalytics, useStaffAnalytics,
 } from '../hooks/use-analytics';
+import type { GroupParams } from '../api/analytics.api';
+import { HiddenCardsNote } from './group-scope-ui';
+import { useCan } from '../../authz/hooks/use-can';
 import {
   TrendingUp, TrendingDown, DollarSign, Percent, Package, CheckCircle2, Users, Wallet, ArrowRight,
   Landmark, Tag, PackageX, AlertOctagon, Info, ShieldCheck,
@@ -69,11 +72,12 @@ function SectionCard({ title, onViewAll, children }: { title: string; onViewAll?
 }
 
 export function OverviewTab({
-  from, to, vanId, onNavigate,
-}: { from: string; to: string; vanId?: string; onNavigate: (tab: string) => void }) {
-  const { data: financial, isLoading: loadingFinancial } = useFinancialAnalytics(from, to, vanId);
-  const { data: deliveries, isLoading: loadingDeliveries } = useDeliveryAnalytics(from, to, vanId);
-  const { data: customers, isLoading: loadingCustomers } = useCustomerAnalytics(from, to, vanId);
+  from, to, vanId, group, onNavigate,
+}: { from: string; to: string; vanId?: string; group?: GroupParams; onNavigate: (tab: string) => void }) {
+  const { data: financial, isLoading: loadingFinancial } = useFinancialAnalytics(from, to, vanId, group);
+  const { data: deliveries, isLoading: loadingDeliveries } = useDeliveryAnalytics(from, to, vanId, group);
+  const { data: customers, isLoading: loadingCustomers } = useCustomerAnalytics(from, to, vanId, group);
+  const canViewMargins = useCan('analytics:view_margins');
   const { data: staff, isLoading: loadingStaff } = useStaffAnalytics(from, to, vanId);
 
   const { theme } = useTheme();
@@ -109,6 +113,10 @@ export function OverviewTab({
   const d = deliveries as any;
   const c = customers as any;
   const s = staff as any;
+  // Group view: company-wide figures come back null and their cards are hidden, never shown as 0.
+  const scoped = !!f?.scoped;
+  const directProfit: number | null = f?.grossProfitAfterCaps ?? null;
+  const costCoverage: number | null = f?.cogs?.coverage ?? null;
 
   const revenue = f?.revenue?.total ?? 0;
   const expenses = f?.expenses?.total ?? 0;
@@ -147,7 +155,7 @@ export function OverviewTab({
 
   const staffLeaderboard = (s?.staff ?? []).slice(0, 5);
 
-  const profitByDay = (f?.profit?.byDay ?? []).map((p: any) => ({
+  const profitByDay = ((scoped ? f?.revenue?.byDay?.map((r: any) => ({ date: r.date, revenue: r.amount })) : f?.profit?.byDay) ?? []).map((p: any) => ({
     date: p.date.slice(5),
     Revenue: p.revenue,
     Expenses: p.expenses,
@@ -165,14 +173,28 @@ export function OverviewTab({
       {/* KPI strip — grouped so it scans as Financial / Operations / Customers
           instead of one flat wall of 13 cards. */}
       <KpiGroupTitle>Financial</KpiGroupTitle>
+      {scoped && canViewMargins && costCoverage !== null && costCoverage > 0 && costCoverage < 100 && (
+        <p className="text-xs text-amber-600 dark:text-amber-400">Only {costCoverage}% of bottles have a known cost, so direct profit may be overstated.</p>
+      )}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label="Total Revenue" value={fmt(revenue)} icon={TrendingUp} />
+        {scoped && canViewMargins && (
+          <StatCard
+            label="Direct Profit"
+            value={directProfit === null ? '—' : fmt(directProfit)}
+            icon={DollarSign}
+            positive={(directProfit ?? 0) >= 0}
+            tooltip={directProfit === null ? 'Add product cost history to see direct profit.' : 'Revenue minus bottle cost and cap cost. Company-wide expenses are not deducted.'}
+          />
+        )}
+        {!scoped && (<>
         <StatCard label="Total Expenses" value={fmt(expenses)} icon={TrendingDown} positive={false} />
         <StatCard label="Gross Profit" value={fmt(profit)} icon={DollarSign} positive={profit >= 0} tooltip="Revenue minus operational expenses, before staff payroll — see the Financial tab for Net Profit (after payroll)." />
         <StatCard label="Profit Margin" value={`${profitMargin}%`} icon={Percent} positive={profitMargin >= 0} tooltip="Gross Profit ÷ Revenue, before payroll." />
         <StatCard label="Collection Rate" value={`${collectionRate}%`} icon={Percent} />
+        </>)}
         <StatCard label="Outstanding Balance" value={fmt(outstandingBalance)} icon={Wallet} positive={outstandingBalance <= 0} />
-        <StatCard label="Office Cash Available" value={fmt(officeCashAvailable)} icon={Landmark} tooltip="Live cash currently in office custody (Van Cash Ledger) — not scoped to the selected date range." />
+        {!scoped && <StatCard label="Office Cash Available" value={fmt(officeCashAvailable)} icon={Landmark} tooltip="Live cash currently in office custody (Van Cash Ledger) — not scoped to the selected date range." />}
         {(depositsHeldCash > 0 || depositsHeldBottles > 0) && (
           <StatCard label="Deposits Held" value={fmt(depositsHeldCash)} icon={ShieldCheck} tooltip={`Refundable security deposits the company holds (${depositsHeldBottles} bottle(s) held too). A liability owed back to customers — not part of Outstanding Balance or Revenue. Live, not date-scoped.`} />
         )}
@@ -193,7 +215,7 @@ export function OverviewTab({
       </div>
 
       {/* Revenue vs Expenses trend */}
-      <SectionCard title="Revenue vs Expenses" onViewAll={() => onNavigate('financial')}>
+      <SectionCard title={scoped ? 'Revenue' : 'Revenue vs Expenses'} onViewAll={() => onNavigate('financial')}>
         {profitByDay.length === 0 ? (
           <p className="text-sm text-muted-foreground text-center py-12">No data for selected period</p>
         ) : (
@@ -215,7 +237,7 @@ export function OverviewTab({
               <Tooltip contentStyle={tooltipStyle} formatter={(v: any) => fmt(v)} />
               <Legend />
               <Area type="monotone" dataKey="Revenue" stroke="#3b82f6" fill="url(#ovGradRevenue)" strokeWidth={2} dot={false} />
-              <Area type="monotone" dataKey="Expenses" stroke="#ef4444" fill="url(#ovGradExpenses)" strokeWidth={2} dot={false} />
+              {!scoped && <Area type="monotone" dataKey="Expenses" stroke="#ef4444" fill="url(#ovGradExpenses)" strokeWidth={2} dot={false} />}
             </AreaChart>
           </ResponsiveContainer>
         )}
@@ -223,7 +245,7 @@ export function OverviewTab({
 
       <div className="grid gap-4 md:grid-cols-2">
         {/* Cash collected by van */}
-        <SectionCard title="Cash Collected by Van" onViewAll={() => onNavigate('financial')}>
+        {!scoped && <SectionCard title="Cash Collected by Van" onViewAll={() => onNavigate('financial')}>
           {cashByVan.length === 0 ? (
             <p className="text-sm text-muted-foreground text-center py-12">No van data for selected period</p>
           ) : (
@@ -239,7 +261,7 @@ export function OverviewTab({
               </BarChart>
             </ResponsiveContainer>
           )}
-        </SectionCard>
+        </SectionCard>}
 
         {/* Delivery status breakdown */}
         <SectionCard title="Delivery Status" onViewAll={() => onNavigate('deliveries')}>
@@ -313,7 +335,7 @@ export function OverviewTab({
         </SectionCard>
 
         {/* Staff leaderboard */}
-        <SectionCard title="Staff Leaderboard (Top 5)" onViewAll={() => onNavigate('staff')}>
+        {!scoped && <SectionCard title="Staff Leaderboard (Top 5)" onViewAll={() => onNavigate('staff')}>
           {staffLeaderboard.length === 0 ? (
             <p className="text-sm text-muted-foreground text-center py-12">No staff data for selected period</p>
           ) : (
@@ -330,8 +352,10 @@ export function OverviewTab({
               </tbody>
             </table>
           )}
-        </SectionCard>
+        </SectionCard>}
       </div>
+
+      {scoped && <HiddenCardsNote />}
     </div>
   );
 }

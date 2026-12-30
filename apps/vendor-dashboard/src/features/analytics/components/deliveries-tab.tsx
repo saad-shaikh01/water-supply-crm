@@ -9,6 +9,7 @@ import {
 } from 'recharts';
 import { useTheme } from 'next-themes';
 import { useDeliveryAnalytics } from '../hooks/use-analytics';
+import type { GroupParams } from '../api/analytics.api';
 import { Package, CheckCircle, XCircle, Activity, AlertTriangle, Repeat, Clock3, Droplets, RotateCcw, Archive, PackageCheck, PackageX } from 'lucide-react';
 
 function StatCard({ label, value, icon: Icon, color }: { label: string; value: string; icon: any; color?: string }) {
@@ -29,8 +30,8 @@ function StatCard({ label, value, icon: Icon, color }: { label: string; value: s
   );
 }
 
-export function DeliveriesTab({ from, to, vanId }: { from: string; to: string; vanId?: string }) {
-  const { data, isLoading } = useDeliveryAnalytics(from, to, vanId);
+export function DeliveriesTab({ from, to, vanId, group }: { from: string; to: string; vanId?: string; group?: GroupParams }) {
+  const { data, isLoading } = useDeliveryAnalytics(from, to, vanId, group);
   const { theme } = useTheme();
   const isDark = theme === 'dark';
   const gridColor = isDark ? '#333' : '#eee';

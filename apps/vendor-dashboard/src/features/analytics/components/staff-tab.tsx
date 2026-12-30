@@ -8,6 +8,8 @@ import {
 } from 'recharts';
 import { useTheme } from 'next-themes';
 import { useStaffAnalytics } from '../hooks/use-analytics';
+import type { GroupParams } from '../api/analytics.api';
+import { HiddenCardsNote } from './group-scope-ui';
 import { cn } from '@water-supply-crm/ui';
 import { CalendarCheck, CalendarX, CalendarClock, CalendarOff, CalendarRange } from 'lucide-react';
 
@@ -47,8 +49,8 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   return <p className="text-xs font-black uppercase tracking-widest text-muted-foreground pt-2">{children}</p>;
 }
 
-export function StaffTab({ from, to, vanId }: { from: string; to: string; vanId?: string }) {
-  const { data, isLoading } = useStaffAnalytics(from, to, vanId);
+export function StaffTab({ from, to, vanId, group }: { from: string; to: string; vanId?: string; group?: GroupParams }) {
+  const { data, isLoading } = useStaffAnalytics(from, to, vanId, group);
   const { theme } = useTheme();
   const isDark = theme === 'dark';
   const gridColor = isDark ? '#333' : '#eee';
@@ -226,6 +228,8 @@ export function StaffTab({ from, to, vanId }: { from: string; to: string; vanId?
           </Card>
         </>
       )}
+
+      {d.scoped && <HiddenCardsNote />}
     </div>
   );
 }

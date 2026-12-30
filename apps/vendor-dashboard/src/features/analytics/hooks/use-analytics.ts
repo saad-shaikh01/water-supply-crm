@@ -1,34 +1,45 @@
 import { useQuery } from '@tanstack/react-query';
-import { analyticsApi, profitLossApi } from '../api/analytics.api';
+import { analyticsApi, profitLossApi, type GroupParams } from '../api/analytics.api';
 
-export const useFinancialAnalytics = (from: string, to: string, vanId?: string) =>
+/** Appended to a query key only when a group is selected. */
+const groupKey = (group?: GroupParams) => (group ? [group.groupId, group.subGroupId ?? ''] : []);
+
+export const useAnalyticsGroupOptions = () =>
   useQuery({
-    queryKey: ['analytics', 'financial', from, to, vanId ?? ''],
-    queryFn: () => analyticsApi.getFinancial(from, to, vanId).then((r) => r.data),
+    queryKey: ['analytics', 'group-options'],
+    queryFn: () => analyticsApi.getGroupOptions().then((r) => r.data),
+    // A shared link must be checked against the current list, not a stale one.
+    staleTime: 0,
   });
 
-export const useDeliveryAnalytics = (from: string, to: string, vanId?: string) =>
+export const useFinancialAnalytics = (from: string, to: string, vanId?: string, group?: GroupParams) =>
   useQuery({
-    queryKey: ['analytics', 'deliveries', from, to, vanId ?? ''],
-    queryFn: () => analyticsApi.getDeliveries(from, to, vanId).then((r) => r.data),
+    queryKey: ['analytics', 'financial', from, to, vanId ?? '', ...groupKey(group)],
+    queryFn: () => analyticsApi.getFinancial(from, to, vanId, group).then((r) => r.data),
   });
 
-export const useCustomerAnalytics = (from: string, to: string, vanId?: string) =>
+export const useDeliveryAnalytics = (from: string, to: string, vanId?: string, group?: GroupParams) =>
   useQuery({
-    queryKey: ['analytics', 'customers', from, to, vanId ?? ''],
-    queryFn: () => analyticsApi.getCustomers(from, to, vanId).then((r) => r.data),
+    queryKey: ['analytics', 'deliveries', from, to, vanId ?? '', ...groupKey(group)],
+    queryFn: () => analyticsApi.getDeliveries(from, to, vanId, group).then((r) => r.data),
   });
 
-export const useStaffAnalytics = (from: string, to: string, vanId?: string) =>
+export const useCustomerAnalytics = (from: string, to: string, vanId?: string, group?: GroupParams) =>
   useQuery({
-    queryKey: ['analytics', 'staff', from, to, vanId ?? ''],
-    queryFn: () => analyticsApi.getStaff(from, to, vanId).then((r) => r.data),
+    queryKey: ['analytics', 'customers', from, to, vanId ?? '', ...groupKey(group)],
+    queryFn: () => analyticsApi.getCustomers(from, to, vanId, group).then((r) => r.data),
   });
 
-export const useOperationsAnalytics = (from: string, to: string, vanId?: string) =>
+export const useStaffAnalytics = (from: string, to: string, vanId?: string, group?: GroupParams) =>
   useQuery({
-    queryKey: ['analytics', 'operations', from, to, vanId ?? ''],
-    queryFn: () => analyticsApi.getOperations(from, to, vanId).then((r) => r.data),
+    queryKey: ['analytics', 'staff', from, to, vanId ?? '', ...groupKey(group)],
+    queryFn: () => analyticsApi.getStaff(from, to, vanId, group).then((r) => r.data),
+  });
+
+export const useOperationsAnalytics = (from: string, to: string, vanId?: string, group?: GroupParams) =>
+  useQuery({
+    queryKey: ['analytics', 'operations', from, to, vanId ?? '', ...groupKey(group)],
+    queryFn: () => analyticsApi.getOperations(from, to, vanId, group).then((r) => r.data),
   });
 
 export interface ProfitLossCategory {
@@ -203,9 +214,43 @@ export interface ProfitLossPayments {
   rows: ProfitLossPaymentRow[];
 }
 
-export const useProfitLossPayments = (month: string, kind: string | null, page: number) =>
+export const useProfitLossPayments = (month: string, kind: string | null, page: number, group?: GroupParams) =>
   useQuery<ProfitLossPayments>({
-    queryKey: ['analytics', 'profit-loss', 'payments', month, kind, page],
-    queryFn: () => profitLossApi.getPayments(month, kind as string, page).then((r) => r.data),
+    queryKey: ['analytics', 'profit-loss', 'payments', month, kind, page, ...groupKey(group)],
+    queryFn: () => profitLossApi.getPayments(month, kind as string, page, group).then((r) => r.data),
     enabled: !!kind,
+  });
+
+export interface GroupPlFigures {
+  customers: number;
+  bottles: number;
+  sale: number;
+  received: number;
+  directCost: number | null;
+  costCoverage: number | null;
+  directProfit: number | null;
+  sharePercent: number | null;
+  sharedExpense: number | null;
+  estimatedNet: number | null;
+}
+
+export interface GroupPlSegment extends GroupPlFigures {
+  id: string;
+  name: string;
+  deleted: boolean;
+  subSegments: Array<GroupPlFigures & { id: string; name: string; deleted: boolean }>;
+}
+
+export interface ProfitLossByGroup {
+  enabled: boolean;
+  month?: string;
+  segments?: GroupPlSegment[];
+  total?: GroupPlFigures;
+  company?: { sharedExpenses: number; plantCapsPaid: number; plantCapsCost: number };
+}
+
+export const useProfitLossByGroup = (month: string) =>
+  useQuery<ProfitLossByGroup>({
+    queryKey: ['analytics', 'profit-loss', 'by-group', month],
+    queryFn: () => profitLossApi.getByGroup(month).then((r) => r.data),
   });

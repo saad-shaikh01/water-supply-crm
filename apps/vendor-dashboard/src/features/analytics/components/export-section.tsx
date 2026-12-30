@@ -36,9 +36,10 @@ interface ExportSectionProps {
   staffData: any;
   from: string;
   to: string;
+  groupLabel?: string;
 }
 
-export function ExportSection({ activeTab, financialData, deliveriesData, customersData, staffData, from, to }: ExportSectionProps) {
+export function ExportSection({ activeTab, financialData, deliveriesData, customersData, staffData, from, to, groupLabel }: ExportSectionProps) {
   const dateLabel = from && to ? `${from}_to_${to}` : 'all_time';
 
   const getCurrentData = () => {
@@ -51,11 +52,17 @@ export function ExportSection({ activeTab, financialData, deliveriesData, custom
     }
   };
 
+  // Only data the server actually narrowed to the group carries its name.
+  const scopedLabel = getCurrentData()?.scoped ? groupLabel : '';
+  const fileName = `analytics_${activeTab}${scopedLabel ? `_${scopedLabel.replace(/[\\/:*?"<>|\s]+/g, '-')}` : ''}_${dateLabel}`;
+
   const getCSVRows = (): Record<string, unknown>[] => {
     const d = getCurrentData();
     if (!d) return [];
     switch (activeTab) {
       case 'financial':
+        // Group view has no expense or profit figures to export.
+        if (d.scoped) return (d.revenue?.byDay ?? []).map((r: any) => ({ date: r.date, revenue: r.amount }));
         return (d.profit?.byDay ?? []).map((p: any) => ({
           date: p.date, revenue: p.revenue, expenses: p.expenses, profit: p.profit,
         }));
@@ -80,8 +87,9 @@ export function ExportSection({ activeTab, financialData, deliveriesData, custom
   const handleCSV = () => {
     const rows = getCSVRows();
     if (rows.length === 0) return;
-    const csv = toCSV(rows);
-    downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `analytics_${activeTab}_${dateLabel}.csv`);
+    const header = scopedLabel ? `Group,"${scopedLabel.replace(/"/g, '""')}"\n` : '';
+    const csv = header + toCSV(rows);
+    downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `${fileName}.csv`);
   };
 
   const handlePDF = async () => {
@@ -104,8 +112,10 @@ export function ExportSection({ activeTab, financialData, deliveriesData, custom
     doc.text(`Period: ${from || 'All time'} – ${to || 'All time'}`, 14, 30);
     doc.text(`Generated: ${new Date().toLocaleDateString()}`, 14, 36);
 
+    if (scopedLabel) doc.text(`Group: ${scopedLabel}`, 14, 42);
+
     autoTable(doc, {
-      startY: 44,
+      startY: scopedLabel ? 48 : 44,
       head: [headers],
       body,
       styles: { fontSize: 9, cellPadding: 3 },
@@ -113,7 +123,7 @@ export function ExportSection({ activeTab, financialData, deliveriesData, custom
       alternateRowStyles: { fillColor: [245, 247, 250] },
     });
 
-    doc.save(`analytics_${activeTab}_${dateLabel}.pdf`);
+    doc.save(`${fileName}.pdf`);
   };
 
   return (

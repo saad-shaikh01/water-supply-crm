@@ -19,24 +19,24 @@ import {
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-function currentMonth() {
+export function currentMonth() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
-function shift(month: string, delta: number) {
+export function shift(month: string, delta: number) {
   const [y, m] = month.split('-').map(Number);
   const idx = y * 12 + (m - 1) + delta;
   return `${Math.floor(idx / 12)}-${String((idx % 12) + 1).padStart(2, '0')}`;
 }
 
-function monthLabel(month: string, short = false) {
+export function monthLabel(month: string, short = false) {
   const [y, m] = month.split('-').map(Number);
   const name = MONTH_NAMES[m - 1];
   return short ? `${name.slice(0, 3)} ${y}` : `${name} ${y}`;
 }
 
-function rs(n: number | null | undefined) {
+export function rs(n: number | null | undefined) {
   if (n == null) return '—';
   return `₨${n.toLocaleString('en', { maximumFractionDigits: 0 })}`;
 }
@@ -593,9 +593,16 @@ function ReceivedProof({ data, onOpen }: { data: ProfitLossData; onOpen: (kind: 
   );
 }
 
-function PaymentsSheet({ month, kind, onClose }: { month: string; kind: string | null; onClose: () => void }) {
+export function PaymentsSheet({ month, kind, onClose, group, groupName }: {
+  month: string;
+  kind: string | null;
+  onClose: () => void;
+  /** Set in the group view: only that group's payments, with its name in the heading. */
+  group?: { groupId: string; subGroupId?: string };
+  groupName?: string;
+}) {
   const [page, setPage] = useState(1);
-  const { data, isLoading, isFetching } = useProfitLossPayments(month, kind, page);
+  const { data, isLoading, isFetching } = useProfitLossPayments(month, kind, page, group);
   const title =
     kind === 'SHEET' ? 'Collected on delivery sheets' : kind === 'ALL' ? 'All payments' : `Recorded payments — ${MODE_LABELS[kind ?? ''] ?? kind}`;
 
@@ -603,7 +610,7 @@ function PaymentsSheet({ month, kind, onClose }: { month: string; kind: string |
     <Sheet open={!!kind} onOpenChange={(o) => { if (!o) { setPage(1); onClose(); } }}>
       <SheetContent side="right" className="w-full sm:max-w-2xl overflow-y-auto bg-background/95 backdrop-blur-xl">
         <SheetHeader className="pb-4 border-b">
-          <SheetTitle>{title} — {monthLabel(month)}</SheetTitle>
+          <SheetTitle>{title} — {monthLabel(month)}{groupName ? ` — ${groupName}` : ''}</SheetTitle>
           {data && (
             <p className="text-sm text-muted-foreground">
               {data.meta.total} payments · Total <span className="font-bold text-foreground">{rs(data.total)}</span>

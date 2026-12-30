@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { cn } from '@water-supply-crm/ui';
 import { useCan } from '../../authz/hooks/use-can';
+import type { GroupParams } from '../api/analytics.api';
+import { HiddenCardsNote } from './group-scope-ui';
 
 const PIE_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'];
 
@@ -58,8 +60,8 @@ function StatCard({
   );
 }
 
-export function FinancialTab({ from, to, vanId }: { from: string; to: string; vanId?: string }) {
-  const { data, isLoading } = useFinancialAnalytics(from, to, vanId);
+export function FinancialTab({ from, to, vanId, group }: { from: string; to: string; vanId?: string; group?: GroupParams }) {
+  const { data, isLoading } = useFinancialAnalytics(from, to, vanId, group);
   // Historical Product Cost & COGS (docs/features/product-cost-history-and-cogs.md
   // §7.6/§8) — gates the new COGS/Gross-Profit section and the new revenue-by-product
   // cost/margin columns. Plain `analytics:view` (already gating this whole tab) is
@@ -134,7 +136,11 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
   // the CAPS_PURCHASED expense category instead.
   const capBalance = d.capBalance ?? { totalCogs: 0, totalPaid: 0, outstanding: 0 };
 
-  const profitByDay = (d.profit?.byDay ?? []).map((p: any) => ({
+  // Group view: company-wide figures come back null and their sections are hidden, never shown as 0.
+  const scoped = !!d.scoped;
+  const onDeliveryRate: number | null = d.onDeliveryCollectionRate ?? null;
+
+  const profitByDay = ((scoped ? d.revenue?.byDay?.map((r: any) => ({ date: r.date, revenue: r.amount })) : d.profit?.byDay) ?? []).map((p: any) => ({
     date: p.date.slice(5), // MM-DD
     Revenue: p.revenue,
     Expenses: p.expenses,
@@ -164,8 +170,47 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
 
   return (
     <div className="space-y-4">
+      {scoped && (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <StatCard label="Total Revenue" value={fmt(revenue)} icon={TrendingUp} deltaPct={momGrowth?.revenueChangePct} />
+            <StatCard
+              label="On-delivery Collection"
+              value={onDeliveryRate === null ? '—' : `${onDeliveryRate}%`}
+              icon={Percent}
+              sublabel="cash customers: paid at the door ÷ billed"
+            />
+          </div>
+          {canViewMargins && (
+            <div className="space-y-4">
+              {cogs.coverage !== null && cogs.coverage > 0 && (cogs.isPartial || capCogs.isPartial) && (
+                <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex items-start gap-3">
+                  <AlertTriangle className="h-5 w-5 text-amber-500 mt-0.5 flex-shrink-0" />
+                  <p className="text-xs text-muted-foreground min-w-0">
+                    Bottle cost is known for {cogs.coverage}% of bottles and cap cost for {capCogs.coverage ?? 0}%.
+                    Direct profit may be overstated.
+                  </p>
+                </div>
+              )}
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {grossProfitAfterCaps === null ? (
+                  <StatCard label="Direct Profit" value="—" icon={DollarSign} sublabel={cogs.coverage === 0 ? 'Add product cost' : 'no deliveries in this period'} />
+                ) : (
+                  <>
+                    <StatCard label="COGS (Cost of Goods Sold)" value={fmt(cogs.total)} icon={PackageSearch} positive={false} />
+                    <StatCard label="Cap COGS" value={fmt(capCogs.total)} icon={PackageSearch} positive={false} />
+                    <StatCard label="Direct Profit" value={fmt(grossProfitAfterCaps)} icon={DollarSign} positive={grossProfitAfterCaps >= 0} sublabel="revenue − bottle and cap cost" />
+                    <StatCard label="Direct Profit Margin" value={grossProfitAfterCapsMargin === null ? '—' : `${grossProfitAfterCapsMargin}%`} icon={Percent} positive={(grossProfitAfterCapsMargin ?? 0) >= 0} />
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
       {/* Summary cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      {!scoped && <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <StatCard label="Total Revenue" value={fmt(revenue)} icon={TrendingUp} deltaPct={momGrowth?.revenueChangePct} />
         <StatCard label="Total Expenses" value={fmt(expenses)} icon={TrendingDown} positive={false} />
         {/* Legacy pre-COGS figure (`profitTotal` = revenue - expenses, no cost of
@@ -177,13 +222,13 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
         <StatCard label="Profit (Pre-COGS)" value={fmt(profit)} icon={DollarSign} positive={profit >= 0} deltaPct={momGrowth?.profitChangePct} />
         <StatCard label="Profit Margin (Pre-COGS)" value={`${profitMargin}%`} icon={Percent} positive={profitMargin >= 0} />
         <StatCard label="Collection Rate" value={`${collectionRate}%`} icon={Percent} />
-      </div>
+      </div>}
 
       {/* Gross Profit / COGS (docs/features/product-cost-history-and-cogs.md §5-§7.6)
           — additive waterfall step: Revenue → COGS → Gross Profit, sitting between the
           top summary row and the Payroll/Net Profit row below. Hidden entirely (not
           disabled/greyed) for a viewer without `analytics:view_margins`. */}
-      {canViewMargins && (
+      {!scoped && canViewMargins && (
         <div className="space-y-4">
           {cogs.isPartial && (
             <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex items-start gap-3">
@@ -238,7 +283,7 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
           the plant, on their own payment, so their cost is tracked and shown as its
           own line rather than blended into the bottle COGS above. Same gate as
           Gross Profit/COGS since it's the same class of margin-sensitive data. */}
-      {canViewMargins && grossProfit !== null && (
+      {!scoped && canViewMargins && grossProfit !== null && (
         <div className="space-y-4">
           {capCogs.isPartial && (
             <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex items-start gap-3">
@@ -284,7 +329,7 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
           below: this is a running liability, not a period figure). Gated by
           the same `analytics:view_margins` permission as COGS/Gross Profit
           above, since it's the same class of margin/cost-sensitive data. */}
-      {canViewMargins && (
+      {!scoped && canViewMargins && (
         <div className="grid gap-4 sm:grid-cols-3">
           <StatCard
             label="Plant Cost Incurred (All-Time)"
@@ -311,7 +356,7 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
 
       {/* Cap Balance (owner request 2026-09-22) — same shape as Plant Balance
           above, reconciled against CAPS_PURCHASED expenses instead. */}
-      {canViewMargins && (
+      {!scoped && canViewMargins && (
         <div className="grid gap-4 sm:grid-cols-3">
           <StatCard
             label="Cap Cost Incurred (All-Time)"
@@ -338,16 +383,16 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
 
       {/* Net Profit — Gross Profit above is pre-payroll (Total Expenses never
           included staff salaries); this row is the truer bottom line. */}
-      <div className="grid gap-4 sm:grid-cols-3">
+      {!scoped && <div className="grid gap-4 sm:grid-cols-3">
         <StatCard label="Payroll Cost" value={fmt(payrollCost)} icon={Users} positive={false} sublabel="approved + settled" />
         <StatCard label="Net Profit (after payroll)" value={fmt(netProfit)} icon={DollarSign} positive={netProfit >= 0} />
         <StatCard label="Net Profit Margin" value={`${netProfitMargin}%`} icon={Percent} positive={netProfitMargin >= 0} />
-      </div>
+      </div>}
 
       {/* Revenue vs Expenses area chart */}
       <Card className="bg-card/40 backdrop-blur-xl border-white/10 rounded-[2rem]">
         <CardHeader>
-          <CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">Revenue vs Expenses</CardTitle>
+          <CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">{scoped ? 'Revenue' : 'Revenue vs Expenses'}</CardTitle>
         </CardHeader>
         <CardContent>
           {profitByDay.length === 0 ? (
@@ -371,14 +416,14 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
                 <Tooltip contentStyle={tooltipStyle} formatter={(v: any) => fmt(v)} />
                 <Legend />
                 <Area type="monotone" dataKey="Revenue" stroke="#3b82f6" fill="url(#gradRevenue)" strokeWidth={2} dot={false} />
-                <Area type="monotone" dataKey="Expenses" stroke="#ef4444" fill="url(#gradExpenses)" strokeWidth={2} dot={false} />
+                {!scoped && <Area type="monotone" dataKey="Expenses" stroke="#ef4444" fill="url(#gradExpenses)" strokeWidth={2} dot={false} />}
               </AreaChart>
             </ResponsiveContainer>
           )}
         </CardContent>
       </Card>
 
-      <div className="grid gap-4 md:grid-cols-2">
+      {!scoped && <div className="grid gap-4 md:grid-cols-2">
         {/* Expenses by category */}
         <Card className="bg-card/40 backdrop-blur-xl border-white/10 rounded-[2rem]">
           <CardHeader>
@@ -424,7 +469,7 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
             )}
           </CardContent>
         </Card>
-      </div>
+      </div>}
 
       {/* Revenue by product — only worth a chart when there's more than one */}
       {revenueByProduct.length > 1 && (
@@ -465,7 +510,7 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
                     <th className="pb-3 pr-4 text-right">Bottles</th>
                     <th className="pb-3 pr-4 text-right">Revenue</th>
                     <th className="pb-3 pr-4 text-right">Cost</th>
-                    <th className="pb-3 pr-4 text-right">Margin</th>
+                    <th className="pb-3 pr-4 text-right">{scoped ? 'Margin (before caps)' : 'Margin'}</th>
                     <th className="pb-3 text-right">Margin %</th>
                   </tr>
                 </thead>
@@ -512,14 +557,14 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
       </Card>
 
       {/* Cash Ledger snapshot — office/van cash on hand right now, plus walk-in's contribution */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {!scoped && <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label={cashLabel} value={fmt(officeCash.available)} icon={Landmark} sublabel={cashSublabel} />
         <StatCard label="Cash Ledger Expense" value={fmt(officeCash.periodExpense)} icon={Wallet} positive={false} sublabel="this period" />
         <StatCard label="Pending Handovers" value={String(officeCash.pendingHandoverCount)} icon={Clock} sublabel="awaiting office approval" />
         {!isVanScoped && (
           <StatCard label="Walk-in Cash Collected" value={fmt(walkInCash.collected)} icon={Store} sublabel={`${walkInCash.sheetCount} walk-in day(s)`} />
         )}
-      </div>
+      </div>}
 
       {/* Customer Deposits — a refundable liability owed back to customers, kept
           apart from Outstanding Balance and Revenue. Held figures are live (not
@@ -541,9 +586,9 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
       {/* Discrepancy write-offs — cash/bottle/empty shortfalls resolved as a
           company loss (distinct from the Customers tab's Force-Deactivate
           write-offs — this is route/driver shrinkage, not a customer's debt). */}
-      <div className="grid gap-4 sm:grid-cols-1">
+      {!scoped && <div className="grid gap-4 sm:grid-cols-1">
         <StatCard label="Discrepancy Write-offs" value={fmt(discrepancyWriteOff.total)} icon={ShieldAlert} positive={discrepancyWriteOff.total <= 0} sublabel="cash/bottle shortfalls written off this period" />
-      </div>
+      </div>}
       {discrepancyWriteOff.details.length > 0 && (
         <Card className="bg-card/40 backdrop-blur-xl border-white/10 rounded-[2rem]">
           <CardHeader>
@@ -583,7 +628,7 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
       {!isVanScoped && (
         <Card className="bg-card/40 backdrop-blur-xl border-white/10 rounded-[2rem]">
           <CardHeader>
-            <CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">Van-wise Cash &amp; Expense Breakdown</CardTitle>
+            <CardTitle className="text-sm font-bold uppercase tracking-widest text-muted-foreground">{scoped ? 'Van-wise Sale & Cash' : 'Van-wise Cash & Expense Breakdown'}</CardTitle>
           </CardHeader>
           <CardContent>
             {vanBreakdown.length === 0 ? (
@@ -594,22 +639,28 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
                   <thead>
                     <tr className="text-left text-xs text-muted-foreground uppercase tracking-widest border-b border-border/50">
                       <th className="pb-3 pr-4">Van</th>
-                      <th className="pb-3 pr-4 text-right">Collected</th>
+                      {scoped && <th className="pb-3 pr-4 text-right">Sale</th>}
+                      <th className="pb-3 pr-4 text-right">{scoped ? 'Collected on delivery' : 'Collected'}</th>
+                      {!scoped && (<>
                       <th className="pb-3 pr-4 text-right">Expected</th>
                       <th className="pb-3 pr-4 text-right">Pending</th>
                       <th className="pb-3 pr-4 text-right">Expenses</th>
                       <th className="pb-3 text-right">Crew Cash</th>
+                      </>)}
                     </tr>
                   </thead>
                   <tbody>
                     {vanBreakdown.map((v: any) => (
                       <tr key={v.vanId} className="border-b border-border/30 hover:bg-accent/20 transition-colors">
                         <td className="py-3 pr-4 font-semibold">{v.plateNumber}</td>
+                        {scoped && <td className="py-3 pr-4 text-right font-mono">{fmt(v.sale)}</td>}
                         <td className="py-3 pr-4 text-right font-mono text-emerald-500">{fmt(v.cashCollected)}</td>
+                        {!scoped && (<>
                         <td className="py-3 pr-4 text-right font-mono text-muted-foreground">{fmt(v.cashExpected)}</td>
                         <td className={cn('py-3 pr-4 text-right font-mono', v.pending > 0 && 'text-amber-500')}>{fmt(v.pending)}</td>
                         <td className="py-3 pr-4 text-right font-mono text-destructive">{fmt(v.expenses)}</td>
                         <td className="py-3 text-right font-mono">{fmt(v.crewCash)}</td>
+                        </>)}
                       </tr>
                     ))}
                   </tbody>
@@ -619,6 +670,8 @@ export function FinancialTab({ from, to, vanId }: { from: string; to: string; va
           </CardContent>
         </Card>
       )}
+
+      {scoped && <HiddenCardsNote />}
     </div>
   );
 }

@@ -9,6 +9,7 @@ import {
 } from 'recharts';
 import { useTheme } from 'next-themes';
 import { useCustomerAnalytics } from '../hooks/use-analytics';
+import type { GroupParams } from '../api/analytics.api';
 import { Users, UserCheck, UserX, UserPlus, UserMinus, ShieldCheck, AlertOctagon, PackageX } from 'lucide-react';
 import { cn } from '@water-supply-crm/ui';
 
@@ -36,8 +37,8 @@ function StatCard({ label, value, icon: Icon }: { label: string; value: string; 
   );
 }
 
-export function CustomersTab({ from, to, vanId }: { from: string; to: string; vanId?: string }) {
-  const { data, isLoading } = useCustomerAnalytics(from, to, vanId);
+export function CustomersTab({ from, to, vanId, group }: { from: string; to: string; vanId?: string; group?: GroupParams }) {
+  const { data, isLoading } = useCustomerAnalytics(from, to, vanId, group);
   const { theme } = useTheme();
   const isDark = theme === 'dark';
   const gridColor = isDark ? '#333' : '#eee';

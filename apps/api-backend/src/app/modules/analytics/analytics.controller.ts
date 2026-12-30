@@ -1,7 +1,8 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import { AnalyticsService } from './analytics.service';
-import { DateRangeDto, ProfitLossDetailsQueryDto, ProfitLossPaymentsQueryDto, ProfitLossSummaryQueryDto } from './analytics.dto';
+import { AnalyticsQueryDto, ProfitLossDetailsQueryDto, ProfitLossQueryDto, ProfitLossPaymentsQueryDto, ProfitLossSummaryQueryDto } from './analytics.dto';
 import { ProfitLossService } from './profit-loss.service';
+import { GroupProfitLossService } from './group-profit-loss.service';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import type { AuthUser } from '@water-supply-crm/types';
@@ -13,7 +14,13 @@ export class AnalyticsController {
   constructor(
     private readonly analyticsService: AnalyticsService,
     private readonly profitLossService: ProfitLossService,
+    private readonly groupProfitLossService: GroupProfitLossService,
   ) {}
+
+  @Get('group-options')
+  getGroupOptions(@CurrentUser() user: AuthUser) {
+    return this.analyticsService.getGroupOptions(user.vendorId);
+  }
 
   @Get('profit-loss/details')
   getProfitLossDetails(@CurrentUser() user: AuthUser, @Query() dto: ProfitLossDetailsQueryDto) {
@@ -22,7 +29,12 @@ export class AnalyticsController {
 
   @Get('profit-loss/payments')
   getProfitLossPayments(@CurrentUser() user: AuthUser, @Query() dto: ProfitLossPaymentsQueryDto) {
-    return this.profitLossService.getPayments(user.vendorId, dto.month, dto.kind, dto.page, dto.limit);
+    return this.profitLossService.getPayments(user.vendorId, dto.month, dto.kind, dto.page, dto.limit, dto.groupId, dto.subGroupId);
+  }
+
+  @Get('profit-loss/by-group')
+  getProfitLossByGroup(@CurrentUser() user: AuthUser, @Query() dto: ProfitLossQueryDto) {
+    return this.groupProfitLossService.getByGroup(user.vendorId, dto.month);
   }
 
   @Get('profit-loss')
@@ -35,27 +47,27 @@ export class AnalyticsController {
   }
 
   @Get('financial')
-  getFinancial(@CurrentUser() user: AuthUser, @Query() dto: DateRangeDto) {
-    return this.analyticsService.getFinancial(user.vendorId, dto.from, dto.to, dto.vanId);
+  getFinancial(@CurrentUser() user: AuthUser, @Query() dto: AnalyticsQueryDto) {
+    return this.analyticsService.getFinancial(user.vendorId, dto.from, dto.to, dto.vanId, dto.groupId, dto.subGroupId);
   }
 
   @Get('deliveries')
-  getDeliveries(@CurrentUser() user: AuthUser, @Query() dto: DateRangeDto) {
-    return this.analyticsService.getDeliveries(user.vendorId, dto.from, dto.to, dto.vanId);
+  getDeliveries(@CurrentUser() user: AuthUser, @Query() dto: AnalyticsQueryDto) {
+    return this.analyticsService.getDeliveries(user.vendorId, dto.from, dto.to, dto.vanId, dto.groupId, dto.subGroupId);
   }
 
   @Get('customers')
-  getCustomers(@CurrentUser() user: AuthUser, @Query() dto: DateRangeDto) {
-    return this.analyticsService.getCustomers(user.vendorId, dto.from, dto.to, dto.vanId);
+  getCustomers(@CurrentUser() user: AuthUser, @Query() dto: AnalyticsQueryDto) {
+    return this.analyticsService.getCustomers(user.vendorId, dto.from, dto.to, dto.vanId, dto.groupId, dto.subGroupId);
   }
 
   @Get('staff')
-  getStaff(@CurrentUser() user: AuthUser, @Query() dto: DateRangeDto) {
-    return this.analyticsService.getStaff(user.vendorId, dto.from, dto.to, dto.vanId);
+  getStaff(@CurrentUser() user: AuthUser, @Query() dto: AnalyticsQueryDto) {
+    return this.analyticsService.getStaff(user.vendorId, dto.from, dto.to, dto.vanId, dto.groupId, dto.subGroupId);
   }
 
   @Get('operations')
-  getOperations(@CurrentUser() user: AuthUser, @Query() dto: DateRangeDto) {
-    return this.analyticsService.getOperations(user.vendorId, dto.from, dto.to, dto.vanId);
+  getOperations(@CurrentUser() user: AuthUser, @Query() dto: AnalyticsQueryDto) {
+    return this.analyticsService.getOperations(user.vendorId, dto.from, dto.to, dto.vanId, dto.groupId, dto.subGroupId);
   }
 }
